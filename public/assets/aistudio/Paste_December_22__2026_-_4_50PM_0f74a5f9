@@ -1,0 +1,543 @@
+Initializing deployment
+Cloning Repo github.com/shakaahmadd-maker/uni-help.git to /etc/dokploy/applications/uni-help-consultants-backend-vgactx/code: ✅
+Cloning into '/etc/dokploy/applications/uni-help-consultants-backend-vgactx/code'...
+remote: Enumerating objects: 145, done.
+remote: Counting objects:   0% (1/145)        
+remote: Counting objects:   1% (2/145)        
+remote: Counting objects:   2% (3/145)        
+remote: Counting objects:   3% (5/145)        
+remote: Counting objects:   4% (6/145)        
+remote: Counting objects:   5% (8/145)        
+remote: Counting objects:   6% (9/145)        
+remote: Counting objects:   7% (11/145)        
+remote: Counting objects:   8% (12/145)        
+remote: Counting objects:   9% (14/145)        
+remote: Counting objects:  10% (15/145)        
+remote: Counting objects:  11% (16/145)        
+remote: Counting objects:  12% (18/145)        
+remote: Counting objects:  13% (19/145)        
+remote: Counting objects:  14% (21/145)        
+remote: Counting objects:  15% (22/145)        
+remote: Counting objects:  16% (24/145)        
+remote: Counting objects:  17% (25/145)        
+remote: Counting objects:  18% (27/145)        
+remote: Counting objects:  19% (28/145)        
+remote: Counting objects:  20% (29/145)        
+remote: Counting objects:  21% (31/145)        
+remote: Counting objects:  22% (32/145)        
+remote: Counting objects:  23% (34/145)        
+remote: Counting objects:  24% (35/145)        
+remote: Counting objects:  25% (37/145)        
+remote: Counting objects:  26% (38/145)        
+remote: Counting objects:  27% (40/145)        
+remote: Counting objects:  28% (41/145)        
+remote: Counting objects:  29% (43/145)        
+remote: Counting objects:  30% (44/145)        
+remote: Counting objects:  31% (45/145)        
+remote: Counting objects:  32% (47/145)        
+remote: Counting objects:  33% (48/145)        
+remote: Counting objects:  34% (50/145)        
+remote: Counting objects:  35% (51/145)        
+remote: Counting objects:  36% (53/145)        
+remote: Counting objects:  37% (54/145)        
+remote: Counting objects:  38% (56/145)        
+remote: Counting objects:  39% (57/145)        
+remote: Counting objects:  40% (58/145)        
+remote: Counting objects:  41% (60/145)        
+remote: Counting objects:  42% (61/145)        
+remote: Counting objects:  43% (63/145)        
+remote: Counting objects:  44% (64/145)        
+remote: Counting objects:  45% (66/145)        
+remote: Counting objects:  46% (67/145)        
+remote: Counting objects:  47% (69/145)        
+remote: Counting objects:  48% (70/145)        
+remote: Counting objects:  49% (72/145)        
+remote: Counting objects:  50% (73/145)        
+remote: Counting objects:  51% (74/145)        
+remote: Counting objects:  52% (76/145)        
+remote: Counting objects:  53% (77/145)        
+remote: Counting objects:  54% (79/145)        
+remote: Counting objects:  55% (80/145)        
+remote: Counting objects:  56% (82/145)        
+remote: Counting objects:  57% (83/145)        
+remote: Counting objects:  58% (85/145)        
+remote: Counting objects:  59% (86/145)        
+remote: Counting objects:  60% (87/145)        
+remote: Counting objects:  61% (89/145)        
+remote: Counting objects:  62% (90/145)        
+remote: Counting objects:  63% (92/145)        
+remote: Counting objects:  64% (93/145)        
+remote: Counting objects:  65% (95/145)        
+remote: Counting objects:  66% (96/145)        
+remote: Counting objects:  67% (98/145)        
+remote: Counting objects:  68% (99/145)        
+remote: Counting objects:  69% (101/145)        
+remote: Counting objects:  70% (102/145)        
+remote: Counting objects:  71% (103/145)        
+remote: Counting objects:  72% (105/145)        
+remote: Counting objects:  73% (106/145)        
+remote: Counting objects:  74% (108/145)        
+remote: Counting objects:  75% (109/145)        
+remote: Counting objects:  76% (111/145)        
+remote: Counting objects:  77% (112/145)        
+remote: Counting objects:  78% (114/145)        
+remote: Counting objects:  79% (115/145)        
+remote: Counting objects:  80% (116/145)        
+remote: Counting objects:  81% (118/145)        
+remote: Counting objects:  82% (119/145)        
+remote: Counting objects:  83% (121/145)        
+remote: Counting objects:  84% (122/145)        
+remote: Counting objects:  85% (124/145)        
+remote: Counting objects:  86% (125/145)        
+remote: Counting objects:  87% (127/145)        
+remote: Counting objects:  88% (128/145)        
+remote: Counting objects:  89% (130/145)        
+remote: Counting objects:  90% (131/145)        
+remote: Counting objects:  91% (132/145)        
+remote: Counting objects:  92% (134/145)        
+remote: Counting objects:  93% (135/145)        
+remote: Counting objects:  94% (137/145)        
+remote: Counting objects:  95% (138/145)        
+remote: Counting objects:  96% (140/145)        
+remote: Counting objects:  97% (141/145)        
+remote: Counting objects:  98% (143/145)        
+remote: Counting objects:  99% (144/145)        
+remote: Counting objects: 100% (145/145)        
+remote: Counting objects: 100% (145/145), done.
+remote: Compressing objects:   0% (1/133)        
+remote: Compressing objects:   1% (2/133)        
+remote: Compressing objects:   2% (3/133)        
+remote: Compressing objects:   3% (4/133)        
+remote: Compressing objects:   4% (6/133)        
+remote: Compressing objects:   5% (7/133)        
+remote: Compressing objects:   6% (8/133)        
+remote: Compressing objects:   7% (10/133)        
+remote: Compressing objects:   8% (11/133)        
+remote: Compressing objects:   9% (12/133)        
+remote: Compressing objects:  10% (14/133)        
+remote: Compressing objects:  11% (15/133)        
+remote: Compressing objects:  12% (16/133)        
+remote: Compressing objects:  13% (18/133)        
+remote: Compressing objects:  14% (19/133)        
+remote: Compressing objects:  15% (20/133)        
+remote: Compressing objects:  16% (22/133)        
+remote: Compressing objects:  17% (23/133)        
+remote: Compressing objects:  18% (24/133)        
+remote: Compressing objects:  19% (26/133)        
+remote: Compressing objects:  20% (27/133)        
+remote: Compressing objects:  21% (28/133)        
+remote: Compressing objects:  22% (30/133)        
+remote: Compressing objects:  23% (31/133)        
+remote: Compressing objects:  24% (32/133)        
+remote: Compressing objects:  25% (34/133)        
+remote: Compressing objects:  26% (35/133)        
+remote: Compressing objects:  27% (36/133)        
+remote: Compressing objects:  28% (38/133)        
+remote: Compressing objects:  29% (39/133)        
+remote: Compressing objects:  30% (40/133)        
+remote: Compressing objects:  31% (42/133)        
+remote: Compressing objects:  32% (43/133)        
+remote: Compressing objects:  33% (44/133)        
+remote: Compressing objects:  34% (46/133)        
+remote: Compressing objects:  35% (47/133)        
+remote: Compressing objects:  36% (48/133)        
+remote: Compressing objects:  37% (50/133)        
+remote: Compressing objects:  38% (51/133)        
+remote: Compressing objects:  39% (52/133)        
+remote: Compressing objects:  40% (54/133)        
+remote: Compressing objects:  41% (55/133)        
+remote: Compressing objects:  42% (56/133)        
+remote: Compressing objects:  43% (58/133)        
+remote: Compressing objects:  44% (59/133)        
+remote: Compressing objects:  45% (60/133)        
+remote: Compressing objects:  46% (62/133)        
+remote: Compressing objects:  47% (63/133)        
+remote: Compressing objects:  48% (64/133)        
+remote: Compressing objects:  49% (66/133)        
+remote: Compressing objects:  50% (67/133)        
+remote: Compressing objects:  51% (68/133)        
+remote: Compressing objects:  52% (70/133)        
+remote: Compressing objects:  53% (71/133)        
+remote: Compressing objects:  54% (72/133)        
+remote: Compressing objects:  55% (74/133)        
+remote: Compressing objects:  56% (75/133)        
+remote: Compressing objects:  57% (76/133)        
+remote: Compressing objects:  58% (78/133)        
+remote: Compressing objects:  59% (79/133)        
+remote: Compressing objects:  60% (80/133)        
+remote: Compressing objects:  61% (82/133)        
+remote: Compressing objects:  62% (83/133)        
+remote: Compressing objects:  63% (84/133)        
+remote: Compressing objects:  64% (86/133)        
+remote: Compressing objects:  65% (87/133)        
+remote: Compressing objects:  66% (88/133)        
+remote: Compressing objects:  67% (90/133)        
+remote: Compressing objects:  68% (91/133)        
+remote: Compressing objects:  69% (92/133)        
+remote: Compressing objects:  70% (94/133)        
+remote: Compressing objects:  71% (95/133)        
+remote: Compressing objects:  72% (96/133)        
+remote: Compressing objects:  73% (98/133)        
+remote: Compressing objects:  74% (99/133)        
+remote: Compressing objects:  75% (100/133)        
+remote: Compressing objects:  76% (102/133)        
+remote: Compressing objects:  77% (103/133)        
+remote: Compressing objects:  78% (104/133)        
+remote: Compressing objects:  79% (106/133)        
+remote: Compressing objects:  80% (107/133)        
+remote: Compressing objects:  81% (108/133)        
+remote: Compressing objects:  82% (110/133)        
+remote: Compressing objects:  83% (111/133)        
+remote: Compressing objects:  84% (112/133)        
+remote: Compressing objects:  85% (114/133)        
+remote: Compressing objects:  86% (115/133)        
+remote: Compressing objects:  87% (116/133)        
+remote: Compressing objects:  88% (118/133)        
+remote: Compressing objects:  89% (119/133)        
+remote: Compressing objects:  90% (120/133)        
+remote: Compressing objects:  91% (122/133)        
+remote: Compressing objects:  92% (123/133)        
+remote: Compressing objects:  93% (124/133)        
+remote: Compressing objects:  94% (126/133)        
+remote: Compressing objects:  95% (127/133)        
+remote: Compressing objects:  96% (128/133)        
+remote: Compressing objects:  97% (130/133)        
+remote: Compressing objects:  98% (131/133)        
+remote: Compressing objects:  99% (132/133)        
+remote: Compressing objects: 100% (133/133)        
+remote: Compressing objects: 100% (133/133), done.
+Receiving objects:   0% (1/145)
+Receiving objects:   1% (2/145)
+Receiving objects:   2% (3/145)
+Receiving objects:   3% (5/145)
+Receiving objects:   4% (6/145)
+Receiving objects:   5% (8/145)
+Receiving objects:   6% (9/145)
+Receiving objects:   7% (11/145)
+Receiving objects:   8% (12/145)
+Receiving objects:   9% (14/145)
+Receiving objects:  10% (15/145)
+Receiving objects:  11% (16/145)
+Receiving objects:  12% (18/145)
+Receiving objects:  13% (19/145)
+Receiving objects:  14% (21/145)
+Receiving objects:  15% (22/145)
+Receiving objects:  16% (24/145)
+Receiving objects:  17% (25/145)
+Receiving objects:  18% (27/145)
+Receiving objects:  19% (28/145)
+Receiving objects:  20% (29/145)
+Receiving objects:  21% (31/145)
+Receiving objects:  22% (32/145)
+Receiving objects:  23% (34/145)
+Receiving objects:  24% (35/145)
+Receiving objects:  25% (37/145)
+Receiving objects:  26% (38/145)
+Receiving objects:  27% (40/145)
+Receiving objects:  28% (41/145)
+Receiving objects:  29% (43/145)
+Receiving objects:  30% (44/145)
+Receiving objects:  31% (45/145)
+Receiving objects:  32% (47/145)
+Receiving objects:  33% (48/145)
+Receiving objects:  34% (50/145)
+Receiving objects:  35% (51/145)
+Receiving objects:  36% (53/145)
+Receiving objects:  37% (54/145)
+Receiving objects:  38% (56/145)
+Receiving objects:  39% (57/145)
+Receiving objects:  40% (58/145)
+Receiving objects:  41% (60/145)
+Receiving objects:  42% (61/145)
+Receiving objects:  43% (63/145)
+Receiving objects:  44% (64/145)
+Receiving objects:  45% (66/145)
+Receiving objects:  46% (67/145)
+Receiving objects:  47% (69/145)
+Receiving objects:  48% (70/145)
+Receiving objects:  49% (72/145)
+Receiving objects:  50% (73/145)
+Receiving objects:  51% (74/145)
+Receiving objects:  52% (76/145)
+Receiving objects:  53% (77/145)
+Receiving objects:  54% (79/145)
+Receiving objects:  55% (80/145)
+Receiving objects:  56% (82/145)
+Receiving objects:  57% (83/145)
+Receiving objects:  58% (85/145)
+Receiving objects:  59% (86/145)
+Receiving objects:  60% (87/145)
+Receiving objects:  61% (89/145)
+Receiving objects:  62% (90/145)
+Receiving objects:  63% (92/145)
+Receiving objects:  64% (93/145)
+Receiving objects:  65% (95/145)
+Receiving objects:  66% (96/145)
+Receiving objects:  67% (98/145)
+Receiving objects:  68% (99/145)
+Receiving objects:  69% (101/145)
+Receiving objects:  70% (102/145)
+Receiving objects:  71% (103/145)
+Receiving objects:  72% (105/145)
+Receiving objects:  73% (106/145)
+Receiving objects:  74% (108/145)
+Receiving objects:  75% (109/145)
+Receiving objects:  76% (111/145)
+Receiving objects:  77% (112/145)
+Receiving objects:  78% (114/145)
+Receiving objects:  79% (115/145)
+Receiving objects:  80% (116/145)
+Receiving objects:  81% (118/145)
+Receiving objects:  82% (119/145)
+Receiving objects:  83% (121/145)
+Receiving objects:  84% (122/145)
+Receiving objects:  85% (124/145)
+Receiving objects:  86% (125/145)
+Receiving objects:  87% (127/145)
+Receiving objects:  88% (128/145)
+Receiving objects:  89% (130/145)
+Receiving objects:  90% (131/145)
+Receiving objects:  91% (132/145)
+Receiving objects:  92% (134/145)
+Receiving objects:  93% (135/145)
+Receiving objects:  94% (137/145)
+Receiving objects:  95% (138/145)
+remote: Total 145 (delta 7), reused 0 (delta 0), pack-reused 0 (from 0)
+Receiving objects:  96% (140/145)
+Receiving objects:  97% (141/145)
+Receiving objects:  98% (143/145)
+Receiving objects:  99% (144/145)
+Receiving objects: 100% (145/145)
+Receiving objects: 100% (145/145), 6.97 MiB | 23.49 MiB/s, done.
+Resolving deltas:   0% (0/7)
+Resolving deltas:  14% (1/7)
+Resolving deltas:  28% (2/7)
+Resolving deltas:  42% (3/7)
+Resolving deltas:  57% (4/7)
+Resolving deltas:  71% (5/7)
+Resolving deltas:  85% (6/7)
+Resolving deltas: 100% (7/7)
+Resolving deltas: 100% (7/7), done.
+Building uni-help-consultants-backend-vgactx
+#0 building with "default" instance using docker driver
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.76kB done
+#1 DONE 0.0s
+#2 [internal] load metadata for docker.io/library/node:22-alpine
+#2 DONE 0.5s
+#3 [internal] load .dockerignore
+#3 transferring context: 89B done
+#3 DONE 0.0s
+#4 [internal] load build context
+#4 transferring context: 323.46kB 0.0s done
+#4 DONE 0.0s
+#5 [builder 1/9] FROM docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+#5 resolve docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 0.0s done
+#5 DONE 0.1s
+#5 [builder 1/9] FROM docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+#5 sha256:b010ad9adf5f04721b3d939e2f79006fb3dd308516cd46b158ea4a160e6b619b 443B / 443B 0.0s done
+#5 sha256:34f7e5454db8005f1bf9cb55b9ae2c677913e09b69ffe9ff96b079a45ccc01ec 1.26MB / 1.26MB 0.1s done
+#5 sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1 3.87MB / 3.87MB 0.1s done
+#5 extracting sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1
+#5 sha256:25ad975b7712601868a3a575df797d4f90fd9a626aae8f4696e85363030992ae 14.59MB / 56.41MB 0.3s
+#5 extracting sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1 0.3s done
+#5 sha256:25ad975b7712601868a3a575df797d4f90fd9a626aae8f4696e85363030992ae 23.07MB / 56.41MB 0.5s
+#5 sha256:25ad975b7712601868a3a575df797d4f90fd9a626aae8f4696e85363030992ae 36.70MB / 56.41MB 0.6s
+#5 sha256:25ad975b7712601868a3a575df797d4f90fd9a626aae8f4696e85363030992ae 49.28MB / 56.41MB 0.8s
+#5 sha256:25ad975b7712601868a3a575df797d4f90fd9a626aae8f4696e85363030992ae 56.41MB / 56.41MB 0.8s done
+#5 DONE 0.9s
+#5 [builder 1/9] FROM docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+#5 extracting sha256:25ad975b7712601868a3a575df797d4f90fd9a626aae8f4696e85363030992ae
+#5 extracting sha256:25ad975b7712601868a3a575df797d4f90fd9a626aae8f4696e85363030992ae 1.5s done
+#5 DONE 2.5s
+#5 [builder 1/9] FROM docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+#5 extracting sha256:34f7e5454db8005f1bf9cb55b9ae2c677913e09b69ffe9ff96b079a45ccc01ec 0.0s done
+#5 extracting sha256:b010ad9adf5f04721b3d939e2f79006fb3dd308516cd46b158ea4a160e6b619b 0.0s done
+#5 DONE 2.5s
+#6 [builder 2/9] WORKDIR /app
+#6 DONE 0.1s
+#7 [builder 3/9] COPY package.json package-lock.json ./
+#7 DONE 0.0s
+#8 [builder 4/9] COPY prisma ./prisma/
+#8 DONE 0.0s
+#9 [runner  5/12] COPY start.sh ./start.sh
+#9 DONE 0.1s
+#10 [builder 5/9] RUN npm ci
+#10 ...
+#11 [runner  6/12] COPY entrypoint.sh ./entrypoint.sh
+#11 DONE 0.0s
+#12 [runner  7/12] RUN npm ci --omit=dev
+#12 2.706 npm error code EUSAGE
+#12 2.706 npm error
+#12 2.706 npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.
+#12 2.706 npm error
+#12 2.706 npm error Missing: @google/genai@2.32.0 from lock file
+#12 2.706 npm error Missing: @types/multer@2.3.0 from lock file
+#12 2.706 npm error Missing: multer@2.5.0 from lock file
+#12 2.706 npm error Missing: google-auth-library@10.9.1 from lock file
+#12 2.706 npm error Missing: p-retry@4.6.2 from lock file
+#12 2.706 npm error Missing: protobufjs@7.6.6 from lock file
+#12 2.706 npm error Missing: ws@8.23.4 from lock file
+#12 2.706 npm error Missing: base64-js@1.5.1 from lock file
+#12 2.706 npm error Missing: gaxios@7.3.1 from lock file
+#12 2.706 npm error Missing: gcp-metadata@8.1.2 from lock file
+#12 2.706 npm error Missing: google-logging-utils@1.1.3 from lock file
+#12 2.706 npm error Missing: extend@3.0.2 from lock file
+#12 2.706 npm error Missing: https-proxy-agent@7.0.6 from lock file
+#12 2.706 npm error Missing: node-fetch@3.3.2 from lock file
+#12 2.706 npm error Missing: json-bigint@1.0.0 from lock file
+#12 2.706 npm error Missing: agent-base@7.1.4 from lock file
+#12 2.706 npm error Missing: debug@4.4.3 from lock file
+#12 2.706 npm error Missing: bignumber.js@9.3.1 from lock file
+#12 2.706 npm error Missing: append-field@1.0.0 from lock file
+#12 2.706 npm error Missing: busboy@1.6.0 from lock file
+#12 2.706 npm error Missing: streamsearch@1.1.0 from lock file
+#12 2.706 npm error Missing: data-uri-to-buffer@4.0.1 from lock file
+#12 2.706 npm error Missing: fetch-blob@3.2.0 from lock file
+#12 2.706 npm error Missing: formdata-polyfill@4.0.10 from lock file
+#12 2.706 npm error Missing: node-domexception@1.0.0 from lock file
+#12 2.706 npm error Missing: web-streams-polyfill@3.3.3 from lock file
+#12 2.706 npm error Missing: @types/retry@0.12.0 from lock file
+#12 2.706 npm error Missing: retry@0.13.1 from lock file
+#12 2.706 npm error Missing: @protobufjs/aspromise@1.1.2 from lock file
+#12 2.706 npm error Missing: @protobufjs/base64@1.1.2 from lock file
+#12 2.706 npm error Missing: @protobufjs/codegen@2.0.5 from lock file
+#12 2.706 npm error Missing: @protobufjs/eventemitter@1.1.1 from lock file
+#12 2.706 npm error Missing: @protobufjs/fetch@1.1.1 from lock file
+#12 2.706 npm error Missing: @protobufjs/float@1.0.2 from lock file
+#12 2.706 npm error Missing: @protobufjs/path@1.1.2 from lock file
+#12 2.706 npm error Missing: @protobufjs/pool@1.1.0 from lock file
+#12 2.706 npm error Missing: @protobufjs/utf8@1.1.2 from lock file
+#12 2.706 npm error Missing: long@5.3.2 from lock file
+#12 2.706 npm error Missing: ms@2.1.3 from lock file
+#12 2.706 npm error
+#12 2.706 npm error Clean install a project
+#12 2.706 npm error
+#12 2.706 npm error Usage:
+#12 2.706 npm error npm ci
+#12 2.706 npm error
+#12 2.706 npm error Options:
+#12 2.706 npm error [--install-strategy <hoisted|nested|shallow|linked>] [--legacy-bundling]
+#12 2.706 npm error [--global-style] [--omit <dev|optional|peer> [--omit <dev|optional|peer> ...]]
+#12 2.706 npm error [--include <prod|dev|optional|peer> [--include <prod|dev|optional|peer> ...]]
+#12 2.706 npm error [--strict-peer-deps] [--foreground-scripts] [--ignore-scripts] [--no-audit]
+#12 2.706 npm error [--no-bin-links] [--no-fund] [--dry-run]
+#12 2.706 npm error [-w|--workspace <workspace-name> [-w|--workspace <workspace-name> ...]]
+#12 2.706 npm error [-ws|--workspaces] [--include-workspace-root] [--install-links]
+#12 2.706 npm error
+#12 2.706 npm error aliases: clean-install, ic, install-clean, isntall-clean
+#12 2.706 npm error
+#12 2.706 npm error Run "npm help ci" for more info
+#12 2.707 npm notice
+#12 2.707 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+#12 2.707 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+#12 2.707 npm notice To update run: npm install -g npm@12.2.3
+#12 2.707 npm notice
+#12 2.708 npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-22T11_48_13_555Z-debug-0.log
+#12 ERROR: process "/bin/sh -c npm ci --omit=dev" did not complete successfully: exit code: 1
+#10 [builder 5/9] RUN npm ci
+#10 2.849 npm error code EUSAGE
+#10 2.850 npm error
+#10 2.850 npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.
+#10 2.850 npm error
+#10 2.850 npm error Missing: @google/genai@2.32.0 from lock file
+#10 2.850 npm error Missing: @types/multer@2.3.0 from lock file
+#10 2.850 npm error Missing: multer@2.5.0 from lock file
+#10 2.850 npm error Missing: google-auth-library@10.9.1 from lock file
+#10 2.850 npm error Missing: p-retry@4.6.2 from lock file
+#10 2.850 npm error Missing: protobufjs@7.6.6 from lock file
+#10 2.850 npm error Missing: ws@8.23.4 from lock file
+#10 2.850 npm error Missing: base64-js@1.5.1 from lock file
+#10 2.850 npm error Missing: gaxios@7.3.1 from lock file
+#10 2.850 npm error Missing: gcp-metadata@8.1.2 from lock file
+#10 2.850 npm error Missing: google-logging-utils@1.1.3 from lock file
+#10 2.850 npm error Missing: extend@3.0.2 from lock file
+#10 2.850 npm error Missing: https-proxy-agent@7.0.6 from lock file
+#10 2.850 npm error Missing: node-fetch@3.3.2 from lock file
+#10 2.850 npm error Missing: json-bigint@1.0.0 from lock file
+#10 2.850 npm error Missing: agent-base@7.1.4 from lock file
+#10 2.850 npm error Missing: debug@4.4.3 from lock file
+#10 2.850 npm error Missing: bignumber.js@9.3.1 from lock file
+#10 2.850 npm error Missing: append-field@1.0.0 from lock file
+#10 2.850 npm error Missing: busboy@1.6.0 from lock file
+#10 2.850 npm error Missing: streamsearch@1.1.0 from lock file
+#10 2.850 npm error Missing: data-uri-to-buffer@4.0.1 from lock file
+#10 2.850 npm error Missing: fetch-blob@3.2.0 from lock file
+#10 2.850 npm error Missing: formdata-polyfill@4.0.10 from lock file
+#10 2.850 npm error Missing: node-domexception@1.0.0 from lock file
+#10 2.850 npm error Missing: web-streams-polyfill@3.3.3 from lock file
+#10 2.850 npm error Missing: @types/retry@0.12.0 from lock file
+#10 2.850 npm error Missing: retry@0.13.1 from lock file
+#10 2.850 npm error Missing: @protobufjs/aspromise@1.1.2 from lock file
+#10 2.850 npm error Missing: @protobufjs/base64@1.1.2 from lock file
+#10 2.850 npm error Missing: @protobufjs/codegen@2.0.5 from lock file
+#10 2.850 npm error Missing: @protobufjs/eventemitter@1.1.1 from lock file
+#10 2.850 npm error Missing: @protobufjs/fetch@1.1.1 from lock file
+#10 2.850 npm error Missing: @protobufjs/float@1.0.2 from lock file
+#10 2.850 npm error Missing: @protobufjs/path@1.1.2 from lock file
+#10 2.850 npm error Missing: @protobufjs/pool@1.1.0 from lock file
+#10 2.850 npm error Missing: @protobufjs/utf8@1.1.2 from lock file
+#10 2.850 npm error Missing: long@5.3.2 from lock file
+#10 2.850 npm error Missing: ms@2.1.3 from lock file
+#10 2.850 npm error
+#10 2.850 npm error Clean install a project
+#10 2.850 npm error
+#10 2.850 npm error Usage:
+#10 2.850 npm error npm ci
+#10 2.850 npm error
+#10 2.850 npm error Options:
+#10 2.850 npm error [--install-strategy <hoisted|nested|shallow|linked>] [--legacy-bundling]
+#10 2.850 npm error [--global-style] [--omit <dev|optional|peer> [--omit <dev|optional|peer> ...]]
+#10 2.850 npm error [--include <prod|dev|optional|peer> [--include <prod|dev|optional|peer> ...]]
+#10 2.850 npm error [--strict-peer-deps] [--foreground-scripts] [--ignore-scripts] [--no-audit]
+#10 2.850 npm error [--no-bin-links] [--no-fund] [--dry-run]
+#10 2.850 npm error [-w|--workspace <workspace-name> [-w|--workspace <workspace-name> ...]]
+#10 2.850 npm error [-ws|--workspaces] [--include-workspace-root] [--install-links]
+#10 2.850 npm error
+#10 2.850 npm error aliases: clean-install, ic, install-clean, isntall-clean
+#10 2.850 npm error
+#10 2.850 npm error Run "npm help ci" for more info
+#10 2.851 npm notice
+#10 2.851 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+#10 2.851 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+#10 2.851 npm notice To update run: npm install -g npm@12.2.3
+#10 2.851 npm notice
+#10 2.851 npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-22T11_48_13_515Z-debug-0.log
+#10 ERROR: process "/bin/sh -c npm ci" did not complete successfully: exit code: 1
+------
+> [builder 5/9] RUN npm ci:
+2.850 npm error
+2.850 npm error aliases: clean-install, ic, install-clean, isntall-clean
+2.850 npm error
+2.850 npm error Run "npm help ci" for more info
+2.851 npm notice
+2.851 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+2.851 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+2.851 npm notice To update run: npm install -g npm@12.2.3
+2.851 npm notice
+2.851 npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-22T11_48_13_515Z-debug-0.log
+------
+------
+> [runner  7/12] RUN npm ci --omit=dev:
+2.706 npm error
+2.706 npm error aliases: clean-install, ic, install-clean, isntall-clean
+2.706 npm error
+2.706 npm error Run "npm help ci" for more info
+2.707 npm notice
+2.707 npm notice New major version of npm available! 10.9.9 -> 12.2.3
+2.707 npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+2.707 npm notice To update run: npm install -g npm@12.2.3
+2.707 npm notice
+2.708 npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-22T11_48_13_555Z-debug-0.log
+------
+Dockerfile:38
+--------------------
+|     COPY entrypoint.sh ./entrypoint.sh
+|
+| >>> RUN npm ci --omit=dev
+|     RUN npx prisma generate
+|
+--------------------
+ERROR: failed to build: failed to solve: process "/bin/sh -c npm ci --omit=dev" did not complete successfully: exit code: 1
+❌ Docker build failed
+Error occurred ❌, check the logs for details.
