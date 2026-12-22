@@ -1,25 +1,58 @@
-import express, { Request, Response } from "express";
+import express, { Request, Response, NextFunction } from "express";
+import multer from "multer";
 import path from "path";
 import fs from "fs";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
-import storiesRouter from "./backend/src/routes/stories";
+import { z } from "zod";
+import {
+  VaultProfileRecord,
+  VaultDocRecord,
+  ExtensionTokenRecord,
+  ExtensionReleaseRecord,
+  MAX_EXTENSION_ZIP_BYTES,
+  normalizeDocType,
+  normalizeExtractedJson,
+  decodeBase64Payload,
+  saveVaultFileBuffer,
+  readVaultFileBuffer,
+  deleteVaultFileFromDisk,
+  saveExtensionReleaseBuffer,
+  readExtensionReleaseBuffer,
+  deleteExtensionReleaseFromDisk,
+  validateReleaseVersion,
+  sanitizeContentDispositionName,
+  generateExtensionToken,
+  hashExtensionToken,
+  verifyTokenHashSafe,
+  readFallbackVaultDb,
+  writeFallbackVaultDb,
+} from "./backend/src/lib/vaultTypes.js";
+import {
+  extractStudentProfileWithGemini,
+  mapFormWithGemini,
+  draftSopWithGemini,
+} from "./backend/src/lib/geminiVault.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.disable("x-powered-by");
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.join(__dirname, "data");
 const STORIES_FILE = path.join(DATA_DIR, "stories.json");
 const SUBMISSIONS_FILE = path.join(DATA_DIR, "submissions.json");
 const CREDENTIALS_FILE = path.join(DATA_DIR, "credentials.json");
 
-// Ensure data directory exists
+// Ephemeral in-memory signing secret if JWT_SECRET is not set in environment
+const SESSION_SECRET =
+  process.env.JWT_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
+
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-// Helper functions for JSON database read/write
 function readJsonFile<T>(filePath: string, fallback: T): T {
   try {
     if (!fs.existsSync(filePath)) {
@@ -47,28 +80,253 @@ function writeJsonFile<T>(filePath: string, data: T): void {
   }
 }
 
-// Enable 50MB payload parsing for Base64 visa stamp and student portrait uploads
+function signSessionToken(payload: { id: string; email: string; role: string }): string {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(
+    JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + 7 * 86400 })
+  ).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", SESSION_SECRET)
+    .update(`${header}.${body}`)
+    .digest("base64url");
+  return `${header}.${body}.${sig}`;
+}
+
+function verifySessionToken(token: string): { id: string; email: string; role: string } | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const [header, body, sig] = parts;
+    const expected = crypto
+      .createHmac("sha256", SESSION_SECRET)
+      .update(`${header}.${body}`)
+      .digest("base64url");
+    const a = Buffer.from(sig, "utf-8");
+    const b = Buffer.from(expected, "utf-8");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const decoded = JSON.parse(Buffer.from(body, "base64url").toString("utf-8"));
+    if (decoded.exp && decoded.exp < Math.floor(Date.now() / 1000)) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+// Local Express Admin Auth Middleware
+function requireAdminSession(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({
+      success: false,
+      error: { code: "UNAUTHORIZED", message: "Administrator authorization token required" },
+    });
+  }
+  const token = authHeader.slice(7).trim();
+  const decoded = verifySessionToken(token);
+  if (!decoded) {
+    return res.status(401).json({
+      success: false,
+      error: { code: "INVALID_TOKEN", message: "Invalid or expired administrator session token" },
+    });
+  }
+  (req as any).adminSession = decoded;
+  next();
+}
+
+function requireStrictAdminRole(req: Request, res: Response, next: NextFunction) {
+  const session = (req as any).adminSession;
+  const role = String(session?.role || "").toUpperCase();
+  if (role === "SUPER_ADMIN" || role === "ADMIN" || role === "SUPER ADMIN") {
+    return next();
+  }
+  return res.status(403).json({
+    success: false,
+    error: { code: "FORBIDDEN", message: "Administrator role required to publish or manage extension releases." },
+  });
+}
+
+function requireExtensionOrSessionBearer(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({
+      success: false,
+      error: { code: "UNAUTHORIZED", message: "Missing Authorization: Bearer <token> header" },
+    });
+  }
+  const rawToken = authHeader.slice(7).trim();
+  const providedHash = hashExtensionToken(rawToken);
+  const db = readFallbackVaultDb();
+  const match = db.tokens.find((t) => t.isActive && verifyTokenHashSafe(providedHash, t.tokenHash));
+  if (match) {
+    match.lastUsedAt = new Date().toISOString();
+    writeFallbackVaultDb(db);
+    return next();
+  }
+  const decoded = verifySessionToken(rawToken);
+  if (decoded) {
+    (req as any).adminSession = decoded;
+    return next();
+  }
+  return res.status(401).json({
+    success: false,
+    error: { code: "INVALID_TOKEN", message: "Invalid or revoked authorization token" },
+  });
+}
+
+// Chrome Extension CORS Middleware (never wildcard * on authenticated extension routes)
+function isAllowedExtensionOrigin(origin: string): boolean {
+  const lower = origin.toLowerCase().trim();
+  if (lower.startsWith("chrome-extension://")) {
+    return /^chrome-extension:\/\/[a-z0-9_-]+$/i.test(lower);
+  }
+  return (
+    lower === "https://unihelpconsultants.com" ||
+    lower === "https://www.unihelpconsultants.com" ||
+    lower.startsWith("http://localhost:") ||
+    lower.startsWith("http://127.0.0.1:") ||
+    lower.endsWith(".run.app")
+  );
+}
+
+function extensionCors(req: Request, res: Response, next: NextFunction) {
+  const origin = req.headers.origin;
+  if (origin && isAllowedExtensionOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept");
+    res.setHeader(
+      "Access-Control-Expose-Headers",
+      "Content-Disposition, Content-Type, Content-Length"
+    );
+    res.setHeader("Access-Control-Max-Age", "86400");
+  }
+  if (req.method === "OPTIONS") {
+    if (origin && !isAllowedExtensionOrigin(origin)) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "CORS_FORBIDDEN", message: "Origin not permitted for Extension API" },
+      });
+    }
+    return res.sendStatus(204);
+  }
+  next();
+}
+
+function requireExtensionBearer(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({
+      success: false,
+      error: { code: "UNAUTHORIZED", message: "Missing Authorization: Bearer <token> header" },
+    });
+  }
+  const rawToken = authHeader.slice(7).trim();
+  const providedHash = hashExtensionToken(rawToken);
+  const db = readFallbackVaultDb();
+  const match = db.tokens.find((t) => t.isActive && verifyTokenHashSafe(providedHash, t.tokenHash));
+  if (!match) {
+    return res.status(401).json({
+      success: false,
+      error: { code: "INVALID_EXTENSION_TOKEN", message: "Invalid or revoked extension token" },
+    });
+  }
+  match.lastUsedAt = new Date().toISOString();
+  writeFallbackVaultDb(db);
+  next();
+}
+
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
-// CORS configuration
+// Standard non-extension CORS (scoped to known app origins)
 app.use((req, res, next) => {
-  res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-  res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+  if (req.path.startsWith("/api/extension")) return next();
+  const origin = req.headers.origin;
+  if (origin && isAllowedExtensionOrigin(origin)) {
+    res.header("Access-Control-Allow-Origin", origin);
+    res.header("Vary", "Origin");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+  }
   if (req.method === "OPTIONS") {
-    return res.sendStatus(200);
+    return res.sendStatus(204);
   }
   next();
 });
 
 // ==========================================
-// API ROUTES: SUCCESS STORIES (DOKPLOY POSTGRESQL + STORAGE)
+// LOCAL VAULT HELPER FUNCTIONS
 // ==========================================
-app.use("/api/stories", storiesRouter);
+function upsertLocalProfile(params: {
+  studentId: string;
+  fullName: string;
+  email?: string | null;
+  phone?: string | null;
+  extractedJson?: any;
+  status?: "draft" | "verified";
+}): VaultProfileRecord {
+  const db = readFallbackVaultDb();
+  const now = new Date().toISOString();
+  const cleanId = params.studentId.trim();
+  const idx = db.profiles.findIndex((p) => p.id === cleanId || p.studentId === cleanId);
+
+  if (idx !== -1) {
+    const cur = db.profiles[idx];
+    const updated: VaultProfileRecord = {
+      ...cur,
+      fullName: params.fullName?.trim() || cur.fullName,
+      email: params.email !== undefined ? params.email : cur.email,
+      phone: params.phone !== undefined ? params.phone : cur.phone,
+      extractedJson: normalizeExtractedJson(
+        { ...cur.extractedJson, ...(params.extractedJson || {}) },
+        {
+          fullName: params.fullName || cur.fullName,
+          email: params.email ?? cur.email,
+          phone: params.phone ?? cur.phone,
+        }
+      ),
+      status: params.status || cur.status,
+      updatedAt: now,
+    };
+    db.profiles[idx] = updated;
+    writeFallbackVaultDb(db);
+    return updated;
+  }
+
+  const created: VaultProfileRecord = {
+    id: `vp_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
+    studentId: cleanId,
+    fullName: params.fullName?.trim() || `Student ${cleanId}`,
+    email: params.email ?? null,
+    phone: params.phone ?? null,
+    extractedJson: normalizeExtractedJson(params.extractedJson || {}, {
+      fullName: params.fullName,
+      email: params.email,
+      phone: params.phone,
+    }),
+    status: params.status === "verified" ? "verified" : "draft",
+    updatedAt: now,
+    documents: [],
+  };
+  db.profiles.unshift(created);
+  writeFallbackVaultDb(db);
+  return created;
+}
+
+function getPublicBaseUrl(req: Request): string {
+  const configured = process.env.PUBLIC_API_URL?.trim();
+  if (configured) return configured.replace(/\/$/, "");
+  const proto =
+    (req.headers["x-forwarded-proto"] as string)?.split(",")[0]?.trim() ||
+    req.protocol ||
+    "https";
+  const host = (req.headers["x-forwarded-host"] as string) || req.get("host") || "localhost:3000";
+  return `${proto}://${host}`;
+}
 
 // ==========================================
-// API ROUTES: HEALTH CHECK
+// API: HEALTH CHECK
 // ==========================================
 app.get("/api/health", (_req: Request, res: Response) => {
   res.json({
@@ -80,20 +338,43 @@ app.get("/api/health", (_req: Request, res: Response) => {
 });
 
 // ==========================================
-// API ROUTES: SUBMISSIONS / INQUIRIES
+// API: STORIES
 // ==========================================
-app.get("/api/submissions", (_req: Request, res: Response) => {
+app.get("/api/stories", (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+  const stories = readJsonFile<any[]>(STORIES_FILE, []);
+  res.json({ success: true, data: stories });
+});
+
+app.post("/api/stories", requireAdminSession, (req: Request, res: Response) => {
+  const stories = readJsonFile<any[]>(STORIES_FILE, []);
+  const item = {
+    id: req.body?.id || `story-${Date.now()}`,
+    ...req.body,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  stories.unshift(item);
+  writeJsonFile(STORIES_FILE, stories);
+  res.status(201).json({ success: true, data: item });
+});
+
+app.post("/api/stories/sync", requireAdminSession, (req: Request, res: Response) => {
+  const incoming = Array.isArray(req.body?.stories) ? req.body.stories : [];
+  writeJsonFile(STORIES_FILE, incoming);
+  res.json({ success: true, data: { count: incoming.length } });
+});
+
+// ==========================================
+// API: SUBMISSIONS / INQUIRIES
+// ==========================================
+app.get("/api/submissions", requireAdminSession, (_req: Request, res: Response) => {
   const submissions = readJsonFile<any[]>(SUBMISSIONS_FILE, []);
   res.json({
     success: true,
     data: {
       items: submissions,
-      pagination: {
-        total: submissions.length,
-        page: 1,
-        limit: 100,
-        totalPages: 1,
-      },
+      pagination: { total: submissions.length, page: 1, limit: 100, totalPages: 1 },
     },
   });
 });
@@ -103,19 +384,16 @@ app.post("/api/submissions", (req: Request, res: Response) => {
   const newSub = {
     id: `sub-${Date.now()}`,
     ...req.body,
-    status: req.body.status || "NEW",
+    status: req.body?.status || "NEW",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
   submissions.unshift(newSub);
   writeJsonFile(SUBMISSIONS_FILE, submissions);
-  res.status(201).json({
-    success: true,
-    data: newSub,
-  });
+  res.status(201).json({ success: true, data: newSub });
 });
 
-app.patch("/api/submissions/:id", (req: Request, res: Response) => {
+app.patch("/api/submissions/:id", requireAdminSession, (req: Request, res: Response) => {
   const { id } = req.params;
   const submissions = readJsonFile<any[]>(SUBMISSIONS_FILE, []);
   const index = submissions.findIndex((s) => s.id === id);
@@ -127,62 +405,984 @@ app.patch("/api/submissions/:id", (req: Request, res: Response) => {
   res.json({ success: true, data: submissions[index] });
 });
 
-app.delete("/api/submissions/:id", (req: Request, res: Response) => {
+app.delete("/api/submissions/:id", requireAdminSession, (req: Request, res: Response) => {
   const { id } = req.params;
   const submissions = readJsonFile<any[]>(SUBMISSIONS_FILE, []);
-  const filtered = submissions.filter((s) => s.id !== id);
-  writeJsonFile(SUBMISSIONS_FILE, filtered);
+  writeJsonFile(
+    SUBMISSIONS_FILE,
+    submissions.filter((s) => s.id !== id)
+  );
   res.json({ success: true, data: { message: "Submission deleted" } });
 });
 
 // ==========================================
-// API ROUTES: AUTH / ADMIN CREDENTIALS
+// API: AUTH / ADMIN CREDENTIALS
 // ==========================================
-app.get("/api/auth/me", (_req: Request, res: Response) => {
+app.get("/api/auth/me", requireAdminSession, (req: Request, res: Response) => {
+  const token = (req.headers.authorization || "").slice(7).trim();
+  const decoded = verifySessionToken(token);
   res.json({
     success: true,
     data: {
-      id: "admin-super",
-      email: "admin@unihelp.com",
-      role: "SUPER_ADMIN",
+      id: decoded?.id || "admin-super",
+      email: decoded?.email || "admin@unihelpconsultants.com",
+      role: decoded?.role || "SUPER_ADMIN",
       name: "Admin Team",
     },
   });
 });
 
 app.post("/api/auth/login", (req: Request, res: Response) => {
-  const { email } = req.body || {};
-  res.json({
-    success: true,
-    data: {
-      token: "unihelp_jwt_valid_session_token",
-      user: {
-        id: "admin-super",
-        email: email || "admin@unihelp.com",
-        role: "SUPER_ADMIN",
-      },
-    },
-  });
+  const email = String(req.body?.email || "").toLowerCase().trim();
+  const password = String(req.body?.password || "");
+  if (!email || !password || password.length < 4) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Valid email and password are required" },
+    });
+  }
+
+  const configuredEmail = process.env.ADMIN_EMAIL?.toLowerCase().trim();
+  const configuredPass = process.env.ADMIN_INITIAL_PASSWORD;
+  if (configuredEmail && configuredPass) {
+    const emailMatch = email === configuredEmail;
+    const passBuf = Buffer.from(password, "utf-8");
+    const expectedBuf = Buffer.from(configuredPass, "utf-8");
+    const passMatch =
+      passBuf.length === expectedBuf.length && crypto.timingSafeEqual(passBuf, expectedBuf);
+    if (!emailMatch || !passMatch) {
+      return res.status(401).json({
+        success: false,
+        error: { code: "INVALID_CREDENTIALS", message: "Invalid administrator email or password" },
+      });
+    }
+  }
+
+  const user = { id: "admin-super", email, role: "SUPER_ADMIN" };
+  const token = signSessionToken(user);
+  res.json({ success: true, data: { token, user } });
 });
 
-app.get("/api/admin/credentials", (_req: Request, res: Response) => {
+app.get("/api/admin/credentials", requireAdminSession, (_req: Request, res: Response) => {
   const defaultCreds = [
     { email: "admin@unihelp.com", role: "Super Admin", createdAt: new Date().toISOString() },
     { email: "shaka.ahmadd@gmail.com", role: "Super Admin", createdAt: new Date().toISOString() },
   ];
-  const creds = readJsonFile<any[]>(CREDENTIALS_FILE, defaultCreds);
-  res.json({ success: true, data: creds });
+  res.json({ success: true, data: readJsonFile<any[]>(CREDENTIALS_FILE, defaultCreds) });
 });
 
-app.post("/api/admin/credentials", (req: Request, res: Response) => {
+app.post("/api/admin/credentials", requireAdminSession, (req: Request, res: Response) => {
   const creds = readJsonFile<any[]>(CREDENTIALS_FILE, []);
-  creds.push({
-    ...req.body,
+  const item = {
+    email: req.body?.email,
+    role: req.body?.role || "Counselor",
     createdAt: new Date().toISOString(),
-  });
+  };
+  creds.push(item);
   writeJsonFile(CREDENTIALS_FILE, creds);
-  res.status(201).json({ success: true, data: req.body });
+  res.status(201).json({ success: true, data: item });
 });
+
+// ==========================================
+// API: ADMIN COUNSELOR STUDENT VAULT
+// ==========================================
+app.get("/api/admin/vault", requireAdminSession, (_req: Request, res: Response) => {
+  const db = readFallbackVaultDb();
+  const sorted = [...db.profiles]
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .map((p) => ({
+      id: p.id,
+      studentId: p.studentId,
+      fullName: p.fullName,
+      email: p.email,
+      phone: p.phone,
+      status: p.status,
+      docCount: p.documents.length,
+      updatedAt: p.updatedAt,
+    }));
+  res.json({ success: true, data: sorted });
+});
+
+app.post("/api/admin/vault", requireAdminSession, (req: Request, res: Response) => {
+  const schema = z.object({
+    studentId: z.string().min(1).max(120),
+    fullName: z.string().min(1).max(160),
+    email: z.string().email().optional().or(z.literal("")),
+    phone: z.string().max(40).optional().or(z.literal("")),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Provide a valid student ID and full name" },
+    });
+  }
+  const profile = upsertLocalProfile({
+    studentId: parsed.data.studentId,
+    fullName: parsed.data.fullName,
+    email: parsed.data.email || null,
+    phone: parsed.data.phone || null,
+  });
+  res.status(201).json({ success: true, data: profile });
+});
+
+app.get(
+  "/api/admin/vault/documents/:docId/download",
+  requireAdminSession,
+  async (req: Request, res: Response) => {
+    try {
+      const docId = String(req.params.docId || "").trim();
+      const db = readFallbackVaultDb();
+      let found: VaultDocRecord | undefined;
+      for (const p of db.profiles) {
+        found = p.documents.find((d) => d.id === docId);
+        if (found) break;
+      }
+      if (!found) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Document not found" },
+        });
+      }
+      const buffer = await readVaultFileBuffer(found.fileUrl);
+      const safeName = sanitizeContentDispositionName(found.fileName);
+      res.setHeader("Content-Type", found.mimeType || "application/octet-stream");
+      res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
+      res.setHeader("Content-Length", String(buffer.length));
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.send(buffer);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: { code: "DOWNLOAD_FAILED", message: err?.message || "Failed to read document" },
+      });
+    }
+  }
+);
+
+app.get("/api/admin/vault/:id", requireAdminSession, (req: Request, res: Response) => {
+  const id = decodeURIComponent(String(req.params.id || "")).trim();
+  const db = readFallbackVaultDb();
+  let profile = db.profiles.find((p) => p.id === id || p.studentId === id);
+  if (!profile) {
+    profile = upsertLocalProfile({
+      studentId: id,
+      fullName: String(req.query.name || "").trim() || `Student ${id}`,
+      email: String(req.query.email || "").trim() || null,
+      phone: String(req.query.phone || "").trim() || null,
+    });
+  }
+  res.json({ success: true, data: profile });
+});
+
+app.put("/api/admin/vault/:id", requireAdminSession, (req: Request, res: Response) => {
+  const id = decodeURIComponent(String(req.params.id || "")).trim();
+  const body = req.body || {};
+  const extracted = body.extractedJson ? normalizeExtractedJson(body.extractedJson) : undefined;
+  const updated = upsertLocalProfile({
+    studentId: id,
+    fullName: body.fullName || extracted?.fullName || `Student ${id}`,
+    email: body.email !== undefined ? body.email : extracted?.email,
+    phone: body.phone !== undefined ? body.phone : extracted?.phone,
+    extractedJson: extracted,
+    status: body.status === "verified" ? "verified" : "draft",
+  });
+  res.json({ success: true, data: updated });
+});
+
+app.post("/api/admin/vault/:id/documents", requireAdminSession, (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const files = Array.isArray(req.body?.files) ? req.body.files : [];
+    if (files.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "No files provided" },
+      });
+    }
+
+    let profile = readFallbackVaultDb().profiles.find((p) => p.id === id || p.studentId === id);
+    if (!profile) {
+      profile = upsertLocalProfile({
+        studentId: id,
+        fullName: req.body?.fullName || `Student ${id}`,
+        email: req.body?.email || null,
+        phone: req.body?.phone || null,
+      });
+    }
+
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === profile!.id)!;
+    const uploaded: VaultDocRecord[] = [];
+    const now = new Date().toISOString();
+
+    for (const file of files) {
+      const { buffer, detectedMime } = decodeBase64Payload(file.base64Data);
+      const mimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
+      const { fileUrl, safeFileName } = saveVaultFileBuffer({
+        fileName: file.fileName,
+        mimeType,
+        buffer,
+      });
+      const doc: VaultDocRecord = {
+        id: `vd_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
+        profileId: target.id,
+        docType: normalizeDocType(file.docType),
+        fileName: safeFileName,
+        mimeType,
+        fileUrl,
+        uploadedBy: "counselor",
+        uploadedAt: now,
+      };
+      target.documents.unshift(doc);
+      uploaded.push(doc);
+    }
+
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    return res.status(201).json({ success: true, data: { uploaded, profile: target } });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "UPLOAD_FAILED", message: err?.message || "Failed to upload documents" },
+    });
+  }
+});
+
+app.delete(
+  "/api/admin/vault/:id/documents/:docId",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const docId = String(req.params.docId || "").trim();
+    const db = readFallbackVaultDb();
+    let removed: VaultDocRecord | null = null;
+    for (const p of db.profiles) {
+      const idx = p.documents.findIndex((d) => d.id === docId);
+      if (idx !== -1) {
+        removed = p.documents.splice(idx, 1)[0];
+        p.updatedAt = new Date().toISOString();
+        break;
+      }
+    }
+    if (!removed) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Document not found" },
+      });
+    }
+    writeFallbackVaultDb(db);
+    deleteVaultFileFromDisk(removed.fileUrl);
+    return res.json({ success: true, data: { deletedId: docId } });
+  }
+);
+
+app.post(
+  "/api/admin/vault/:id/extract",
+  requireAdminSession,
+  async (req: Request, res: Response) => {
+    try {
+      const id = decodeURIComponent(String(req.params.id || "")).trim();
+      const db = readFallbackVaultDb();
+      const profile = db.profiles.find((p) => p.id === id || p.studentId === id);
+      if (!profile) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+        });
+      }
+      if (!profile.documents.length) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: "NO_DOCUMENTS",
+            message: "Upload at least one student document before extracting with Gemini.",
+          },
+        });
+      }
+
+      const docsWithBuffers = [];
+      for (const doc of profile.documents) {
+        try {
+          const buffer = await readVaultFileBuffer(doc.fileUrl);
+          docsWithBuffers.push({
+            docType: doc.docType,
+            fileName: doc.fileName,
+            mimeType: doc.mimeType,
+            buffer,
+          });
+        } catch (readErr: any) {
+          console.warn(`[VaultExtract] Skipping unreadable file ${doc.fileName}:`, readErr?.message);
+        }
+      }
+
+      const extractedJson = await extractStudentProfileWithGemini(
+        docsWithBuffers,
+        profile.extractedJson
+      );
+      const updated = upsertLocalProfile({
+        studentId: profile.studentId,
+        fullName: extractedJson.fullName || profile.fullName,
+        email: extractedJson.email || profile.email,
+        phone: extractedJson.phone || profile.phone,
+        extractedJson,
+        status: "draft",
+      });
+
+      return res.json({
+        success: true,
+        data: { profile: updated, documentsProcessed: docsWithBuffers.length },
+      });
+    } catch (err: any) {
+      console.error("[VaultExtract] Gemini error:", err);
+      const status = err?.status && err.status >= 400 && err.status < 600 ? err.status : 500;
+      return res.status(status).json({
+        success: false,
+        error: {
+          code: "GEMINI_EXTRACT_FAILED",
+          message: err?.message || "Failed to extract AI profile with Gemini",
+        },
+      });
+    }
+  }
+);
+
+// ==========================================
+// API: ADMIN CHROME EXTENSION TOKENS
+// ==========================================
+app.get("/api/admin/extension-tokens", requireAdminSession, (_req: Request, res: Response) => {
+  const db = readFallbackVaultDb();
+  const safe = [...db.tokens]
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .map(({ tokenHash: _hidden, ...rest }) => rest);
+  res.json({ success: true, data: safe });
+});
+
+app.post("/api/admin/extension-tokens", requireAdminSession, (req: Request, res: Response) => {
+  const label = String(req.body?.label || "").trim();
+  const counselorName = String(req.body?.counselorName || "").trim();
+  if (!label || !counselorName) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Provide counselor name and token label" },
+    });
+  }
+  const { rawToken, tokenHash } = generateExtensionToken();
+  const db = readFallbackVaultDb();
+  const record: ExtensionTokenRecord = {
+    id: `tok_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
+    label,
+    tokenHash,
+    counselorName,
+    createdAt: new Date().toISOString(),
+    lastUsedAt: null,
+    isActive: true,
+  };
+  db.tokens.unshift(record);
+  writeFallbackVaultDb(db);
+  const { tokenHash: _hidden, ...safe } = record;
+  res.status(201).json({ success: true, data: { token: rawToken, record: safe } });
+});
+
+app.post(
+  "/api/admin/extension-tokens/:id/revoke",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = String(req.params.id || "").trim();
+    const db = readFallbackVaultDb();
+    const tok = db.tokens.find((t) => t.id === id);
+    if (!tok) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Extension token not found" },
+      });
+    }
+    tok.isActive = false;
+    writeFallbackVaultDb(db);
+    res.json({ success: true, data: { id, isActive: false } });
+  }
+);
+
+// ==========================================
+// API: CHROME EXTENSION RELEASES ADMIN MANAGEMENT
+// ==========================================
+const localReleaseUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_EXTENSION_ZIP_BYTES,
+    files: 1,
+  },
+});
+
+app.get("/api/admin/extension/releases", requireAdminSession, (_req: Request, res: Response) => {
+  const db = readFallbackVaultDb();
+  const sorted = [...db.releases].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+  res.json({
+    success: true,
+    data: sorted.map((r) => ({
+      id: r.id,
+      version: r.version,
+      fileName: r.fileName,
+      fileSizeBytes: r.fileSizeBytes,
+      changelog: r.changelog,
+      isLatest: r.isLatest,
+      uploadedBy: r.uploadedBy,
+      createdAt: r.createdAt,
+      downloadUrl: `/api/extension/releases/${r.id}/download`,
+    })),
+  });
+});
+
+app.post(
+  "/api/admin/extension/releases",
+  requireAdminSession,
+  requireStrictAdminRole,
+  (req: Request, res: Response, next: NextFunction) => {
+    localReleaseUpload.single("file")(req, res, (err: any) => {
+      if (err) {
+        const msg =
+          err?.code === "LIMIT_FILE_SIZE"
+            ? "Extension .zip file exceeds maximum allowed size of 25 MB."
+            : err?.message || "Failed to parse uploaded .zip file.";
+        return res.status(400).json({
+          success: false,
+          error: { code: "UPLOAD_ERROR", message: msg },
+        });
+      }
+      next();
+    });
+  },
+  (req: Request, res: Response) => {
+    let savedFileUrl = "";
+    try {
+      const uploadedFile = req.file;
+      if (!uploadedFile) {
+        return res.status(400).json({
+          success: false,
+          error: { code: "MISSING_FILE", message: "Please attach a Chrome extension .zip file." },
+        });
+      }
+
+      const cleanVersion = validateReleaseVersion(String(req.body?.version || ""));
+      const changelog = String(req.body?.changelog || "").trim().slice(0, 4000);
+      const db = readFallbackVaultDb();
+      if (db.releases.some((r) => r.version.toLowerCase() === cleanVersion.toLowerCase())) {
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: "VERSION_EXISTS",
+            message: `Version v${cleanVersion} already exists. Increment the version number.`,
+          },
+        });
+      }
+
+      const saved = saveExtensionReleaseBuffer({
+        version: cleanVersion,
+        originalFileName: uploadedFile.originalname,
+        buffer: uploadedFile.buffer,
+      });
+      savedFileUrl = saved.fileUrl;
+
+      for (const r of db.releases) {
+        r.isLatest = false;
+      }
+
+      const created: ExtensionReleaseRecord = {
+        id: `rel_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
+        version: cleanVersion,
+        fileName: saved.safeFileName,
+        fileUrl: saved.fileUrl,
+        fileSizeBytes: saved.fileSizeBytes,
+        changelog: changelog || null,
+        isLatest: true,
+        uploadedBy: (req as any).adminSession?.email || "Administrator",
+        createdAt: new Date().toISOString(),
+      };
+      db.releases.unshift(created);
+      writeFallbackVaultDb(db);
+
+      return res.status(201).json({
+        success: true,
+        data: {
+          id: created.id,
+          version: created.version,
+          fileName: created.fileName,
+          fileSizeBytes: created.fileSizeBytes,
+          changelog: created.changelog,
+          isLatest: created.isLatest,
+          uploadedBy: created.uploadedBy,
+          createdAt: created.createdAt,
+          downloadUrl: `/api/extension/releases/${created.id}/download`,
+        },
+      });
+    } catch (err: any) {
+      if (savedFileUrl) deleteExtensionReleaseFromDisk(savedFileUrl);
+      return res.status(400).json({
+        success: false,
+        error: { code: "PUBLISH_FAILED", message: err?.message || "Failed to publish extension release" },
+      });
+    }
+  }
+);
+
+const localSetLatestHandler = (req: Request, res: Response) => {
+  const id = String(req.params.id || "").trim();
+  const db = readFallbackVaultDb();
+  const target = db.releases.find((r) => r.id === id);
+  if (!target) {
+    return res.status(404).json({
+      success: false,
+      error: { code: "NOT_FOUND", message: "Extension release not found" },
+    });
+  }
+  for (const r of db.releases) {
+    r.isLatest = r.id === id;
+  }
+  writeFallbackVaultDb(db);
+  return res.json({
+    success: true,
+    data: {
+      id: target.id,
+      version: target.version,
+      fileName: target.fileName,
+      fileSizeBytes: target.fileSizeBytes,
+      changelog: target.changelog,
+      isLatest: target.isLatest,
+      uploadedBy: target.uploadedBy,
+      createdAt: target.createdAt,
+      downloadUrl: `/api/extension/releases/${target.id}/download`,
+    },
+  });
+};
+
+app.patch(
+  "/api/admin/extension/releases/:id/set-latest",
+  requireAdminSession,
+  requireStrictAdminRole,
+  localSetLatestHandler
+);
+app.post(
+  "/api/admin/extension/releases/:id/set-latest",
+  requireAdminSession,
+  requireStrictAdminRole,
+  localSetLatestHandler
+);
+
+app.delete(
+  "/api/admin/extension/releases/:id",
+  requireAdminSession,
+  requireStrictAdminRole,
+  (req: Request, res: Response) => {
+    const id = String(req.params.id || "").trim();
+    const db = readFallbackVaultDb();
+    const idx = db.releases.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Extension release not found" },
+      });
+    }
+    const [removed] = db.releases.splice(idx, 1);
+    if (removed.isLatest && db.releases.length > 0) {
+      const sorted = [...db.releases].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      sorted[0].isLatest = true;
+    }
+    writeFallbackVaultDb(db);
+    deleteExtensionReleaseFromDisk(removed.fileUrl);
+    return res.json({ success: true, data: { deletedId: removed.id } });
+  }
+);
+
+// ==========================================
+// API: STUDENT SELF-UPLOAD PORTAL (/my-documents)
+// ==========================================
+app.post("/api/vault/student/lookup", (req: Request, res: Response) => {
+  const email = String(req.body?.email || "").toLowerCase().trim();
+  const fullName = String(req.body?.fullName || "").trim();
+  const phone = String(req.body?.phone || "").trim();
+  const studentId = String(req.body?.studentId || "").trim();
+  if (!email || !email.includes("@") || fullName.length < 2) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Enter your full name and valid email address." },
+    });
+  }
+  const db = readFallbackVaultDb();
+  let profile = db.profiles.find((p) => (p.email || "").toLowerCase().trim() === email);
+  if (!profile && studentId) {
+    const byId = db.profiles.find((p) => p.studentId === studentId || p.id === studentId);
+    if (byId && (!byId.email || byId.email.toLowerCase().trim() === email)) {
+      profile = byId;
+    }
+  }
+  if (!profile) {
+    const genId =
+      studentId ||
+      `STU-${email.split("@")[0].replace(/[^a-z0-9]/gi, "").slice(0, 12).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+    profile = upsertLocalProfile({
+      studentId: genId,
+      fullName,
+      email,
+      phone: phone || null,
+    });
+  }
+  res.json({
+    success: true,
+    data: {
+      id: profile.id,
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      status: profile.status,
+      updatedAt: profile.updatedAt,
+      documents: profile.documents.map((d) => ({
+        id: d.id,
+        docType: d.docType,
+        fileName: d.fileName,
+        mimeType: d.mimeType,
+        uploadedBy: d.uploadedBy,
+        uploadedAt: d.uploadedAt,
+      })),
+    },
+  });
+});
+
+app.post("/api/vault/student/:studentId/documents", (req: Request, res: Response) => {
+  try {
+    const studentId = decodeURIComponent(String(req.params.studentId || "")).trim();
+    const email = String(req.body?.email || "").toLowerCase().trim();
+    const files = Array.isArray(req.body?.files) ? req.body.files : [];
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === studentId || p.studentId === studentId);
+    if (!target || !email || (target.email && target.email.toLowerCase().trim() !== email)) {
+      return res.status(403).json({
+        success: false,
+        error: { code: "FORBIDDEN", message: "Email does not match this student vault." },
+      });
+    }
+    const uploaded = [];
+    const now = new Date().toISOString();
+    for (const file of files) {
+      const { buffer, detectedMime } = decodeBase64Payload(file.base64Data);
+      const mimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
+      const { fileUrl, safeFileName } = saveVaultFileBuffer({
+        fileName: file.fileName,
+        mimeType,
+        buffer,
+      });
+      const doc: VaultDocRecord = {
+        id: `vd_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
+        profileId: target.id,
+        docType: normalizeDocType(file.docType),
+        fileName: safeFileName,
+        mimeType,
+        fileUrl,
+        uploadedBy: "student",
+        uploadedAt: now,
+      };
+      target.documents.unshift(doc);
+      uploaded.push({
+        id: doc.id,
+        docType: doc.docType,
+        fileName: doc.fileName,
+        mimeType: doc.mimeType,
+        uploadedBy: doc.uploadedBy,
+        uploadedAt: doc.uploadedAt,
+      });
+    }
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    return res.status(201).json({ success: true, data: { uploaded } });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "UPLOAD_FAILED", message: err?.message || "Failed to upload document" },
+    });
+  }
+});
+
+app.delete("/api/vault/student/:studentId/documents/:docId", (req: Request, res: Response) => {
+  const studentId = decodeURIComponent(String(req.params.studentId || "")).trim();
+  const docId = String(req.params.docId || "").trim();
+  const email = String(req.query.email || req.body?.email || "").toLowerCase().trim();
+  const db = readFallbackVaultDb();
+  const target = db.profiles.find((p) => p.id === studentId || p.studentId === studentId);
+  if (!target || !email || (target.email || "").toLowerCase().trim() !== email) {
+    return res.status(403).json({
+      success: false,
+      error: { code: "FORBIDDEN", message: "Not authorized to modify this vault." },
+    });
+  }
+  const idx = target.documents.findIndex((d) => d.id === docId);
+  if (idx === -1) {
+    return res.status(404).json({
+      success: false,
+      error: { code: "NOT_FOUND", message: "Document not found." },
+    });
+  }
+  if (target.documents[idx].uploadedBy !== "student") {
+    return res.status(403).json({
+      success: false,
+      error: { code: "FORBIDDEN", message: "Only counselors can remove counselor-uploaded files." },
+    });
+  }
+  const removed = target.documents.splice(idx, 1)[0];
+  target.updatedAt = new Date().toISOString();
+  writeFallbackVaultDb(db);
+  deleteVaultFileFromDisk(removed.fileUrl);
+  res.json({ success: true, data: { deletedId: docId } });
+});
+
+// ==========================================
+// API: PROTECTED CHROME EXTENSION SYNC ROUTES (/api/extension/*)
+// ==========================================
+const extRouter = express.Router();
+extRouter.use(extensionCors);
+
+// Release distribution endpoints (accept Extension Bearer OR Counselor/Admin Session JWT)
+extRouter.get("/latest", requireExtensionOrSessionBearer, (req: Request, res: Response) => {
+  const db = readFallbackVaultDb();
+  const latest =
+    db.releases.find((r) => r.isLatest) ||
+    [...db.releases].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    )[0];
+  if (!latest) {
+    return res.status(404).json({
+      success: false,
+      error: { code: "NO_RELEASE", message: "No Chrome extension release has been published yet." },
+    });
+  }
+  const baseUrl = getPublicBaseUrl(req);
+  return res.json({
+    success: true,
+    id: latest.id,
+    version: latest.version,
+    fileName: latest.fileName,
+    fileSizeBytes: latest.fileSizeBytes,
+    changelog: latest.changelog || "",
+    downloadUrl: `${baseUrl}/api/extension/releases/${latest.id}/download`,
+    createdAt: latest.createdAt,
+  });
+});
+
+extRouter.get(
+  "/releases/:id/download",
+  requireExtensionOrSessionBearer,
+  async (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id || "").trim();
+      const db = readFallbackVaultDb();
+      const release = db.releases.find((r) => r.id === id);
+      if (!release) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Extension release package not found" },
+        });
+      }
+      const buffer = await readExtensionReleaseBuffer(release.fileUrl);
+      const safeName = sanitizeContentDispositionName(release.fileName);
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+      res.setHeader("Content-Length", String(buffer.length));
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.send(buffer);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: { code: "DOWNLOAD_FAILED", message: err?.message || "Failed to stream extension zip" },
+      });
+    }
+  }
+);
+
+extRouter.get("/students", requireExtensionBearer, (_req: Request, res: Response) => {
+  const db = readFallbackVaultDb();
+  const latestRelease =
+    db.releases.find((r) => r.isLatest) ||
+    [...db.releases].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    )[0];
+  const students = [...db.profiles]
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .map((p) => ({
+      id: p.id,
+      studentId: p.studentId,
+      fullName: p.fullName,
+      email: p.email,
+      status: p.status,
+      docCount: p.documents.length,
+      updatedAt: p.updatedAt,
+    }));
+  res.json({
+    success: true,
+    latestExtensionVersion: latestRelease?.version ?? null,
+    students,
+  });
+});
+
+extRouter.get("/students/:id", requireExtensionBearer, (req: Request, res: Response) => {
+  const id = decodeURIComponent(String(req.params.id || "")).trim();
+  const db = readFallbackVaultDb();
+  const profile = db.profiles.find((p) => p.id === id || p.studentId === id);
+  if (!profile) {
+    return res.status(404).json({
+      success: false,
+      error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+    });
+  }
+  const baseUrl = getPublicBaseUrl(req);
+  res.json({
+    success: true,
+    id: profile.id,
+    studentId: profile.studentId,
+    fullName: profile.fullName,
+    email: profile.email,
+    phone: profile.phone,
+    status: profile.status,
+    updatedAt: profile.updatedAt,
+    extractedJson: profile.extractedJson,
+    documents: profile.documents.map((doc) => ({
+      id: doc.id,
+      docType: doc.docType,
+      fileName: doc.fileName,
+      mimeType: doc.mimeType,
+      downloadUrl: `${baseUrl}/api/extension/documents/${doc.id}/download`,
+    })),
+  });
+});
+
+extRouter.get("/documents/:docId/download", requireExtensionBearer, async (req: Request, res: Response) => {
+  try {
+    const docId = String(req.params.docId || "").trim();
+    const db = readFallbackVaultDb();
+    let found: VaultDocRecord | undefined;
+    for (const p of db.profiles) {
+      found = p.documents.find((d) => d.id === docId);
+      if (found) break;
+    }
+    if (!found) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Document not found" },
+      });
+    }
+    const buffer = await readVaultFileBuffer(found.fileUrl);
+    const safeName = sanitizeContentDispositionName(found.fileName);
+    res.setHeader("Content-Type", found.mimeType || "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+    res.setHeader("Content-Length", String(buffer.length));
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.send(buffer);
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: { code: "DOWNLOAD_FAILED", message: err?.message || "Failed to stream document" },
+    });
+  }
+});
+
+extRouter.post("/map-form", requireExtensionBearer, async (req: Request, res: Response) => {
+  try {
+    const {
+      studentId,
+      pageUrl,
+      pageTitle,
+      programHeading,
+      fields = [],
+      fileInputs = [],
+    } = req.body || {};
+    if (!studentId || !pageUrl) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "studentId and pageUrl are required" },
+      });
+    }
+    const db = readFallbackVaultDb();
+    const profile = db.profiles.find((p) => p.id === studentId || p.studentId === studentId);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const result = await mapFormWithGemini({
+      pageUrl: String(pageUrl),
+      pageTitle: typeof pageTitle === "string" ? pageTitle.slice(0, 500) : undefined,
+      programHeading: typeof programHeading === "string" ? programHeading.slice(0, 500) : undefined,
+      extractedJson: profile.extractedJson,
+      documents: profile.documents.map((d) => ({
+        id: d.id,
+        docType: d.docType,
+        fileName: d.fileName,
+        mimeType: d.mimeType,
+      })),
+      fields: Array.isArray(fields) ? fields : [],
+      fileInputs: Array.isArray(fileInputs) ? fileInputs : [],
+    });
+    return res.json(result);
+  } catch (err: any) {
+    const status = err?.status && err.status >= 400 && err.status < 600 ? err.status : 500;
+    return res.status(status).json({
+      success: false,
+      error: { code: "MAP_FORM_FAILED", message: err?.message || "Form mapping failed" },
+    });
+  }
+});
+
+extRouter.post("/draft-sop", requireExtensionBearer, async (req: Request, res: Response) => {
+  try {
+    const {
+      studentId,
+      universityName,
+      programName,
+      pageUrl,
+      pageTitle,
+      programHeading,
+      slotLabel,
+      additionalNotes,
+    } = req.body || {};
+    if (!studentId) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "studentId is required" },
+      });
+    }
+    const db = readFallbackVaultDb();
+    const profile = db.profiles.find((p) => p.id === studentId || p.studentId === studentId);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const draft = await draftSopWithGemini({
+      extractedJson: profile.extractedJson,
+      fullName: profile.fullName,
+      universityName: typeof universityName === "string" ? universityName.slice(0, 240) : undefined,
+      programName: typeof programName === "string" ? programName.slice(0, 240) : undefined,
+      pageUrl: typeof pageUrl === "string" ? pageUrl.slice(0, 2048) : undefined,
+      pageTitle: typeof pageTitle === "string" ? pageTitle.slice(0, 500) : undefined,
+      programHeading: typeof programHeading === "string" ? programHeading.slice(0, 500) : undefined,
+      slotLabel: typeof slotLabel === "string" ? slotLabel.slice(0, 240) : undefined,
+      additionalNotes: typeof additionalNotes === "string" ? additionalNotes.slice(0, 1000) : undefined,
+    });
+    return res.json({ success: true, ...draft });
+  } catch (err: any) {
+    const status = err?.status && err.status >= 400 && err.status < 600 ? err.status : 500;
+    return res.status(status).json({
+      success: false,
+      error: { code: "DRAFT_SOP_FAILED", message: err?.message || "Failed to generate SOP draft" },
+    });
+  }
+});
+
+app.use("/api/extension", extRouter);
 
 // ==========================================
 // VITE SPA MIDDLEWARE / PRODUCTION STATIC SERVING
@@ -199,16 +1399,18 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, "dist");
-    app.use(express.static(distPath, {
-      maxAge: "1y",
-      setHeaders(res, filePath) {
-        if (filePath.endsWith(".html")) {
-          res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
-        } else if (/\.(js|css|webp|png|jpg|jpeg|svg|ico|woff2?)$/i.test(filePath)) {
-          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-        }
-      }
-    }));
+    app.use(
+      express.static(distPath, {
+        maxAge: "1y",
+        setHeaders(res, filePath) {
+          if (filePath.endsWith(".html")) {
+            res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+          } else if (/\.(js|css|webp|png|jpg|jpeg|svg|ico|woff2?)$/i.test(filePath)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          }
+        },
+      })
+    );
     app.get("*", (_req: Request, res: Response) => {
       res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
       res.sendFile(path.join(distPath, "index.html"));
@@ -216,8 +1418,7 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`[Uni Help Full-Stack Server] Server listening on http://0.0.0.0:${PORT}`);
-    console.log(`[Uni Help Full-Stack Server] Stories API active at http://0.0.0.0:${PORT}/api/stories`);
+    console.log(`[Uni Help Full-Stack Server] Listening on http://0.0.0.0:${PORT}`);
   });
 }
 

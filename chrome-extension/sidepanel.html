@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>UniHelp AutoFill AI</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <header class="uhc-header">
+      <div class="uhc-brand">
+        <span class="uhc-kicker">UNI HELP CONSULTANTS</span>
+        <h1>AutoFill AI &amp; Vault</h1>
+      </div>
+      <span id="ext-version-label" class="uhc-version">v1.0.0</span>
+    </header>
+
+    <!-- Update Available Banner (populated via latestExtensionVersion from GET /api/extension/students) -->
+    <div id="update-banner" class="uhc-update-banner hidden">
+      <div>
+        <strong id="update-banner-title">Update available</strong>
+        <p id="update-banner-text">A newer version of UniHelp AutoFill AI is ready to download.</p>
+      </div>
+      <a id="update-banner-link" href="#" target="_blank" rel="noopener noreferrer" class="uhc-btn-gold-sm">
+        Get Update
+      </a>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="uhc-tabs" role="tablist">
+      <button id="tab-btn-connect" class="uhc-tab" data-tab="connect" type="button">
+        1. Connect
+      </button>
+      <button id="tab-btn-autofill" class="uhc-tab active" data-tab="autofill" type="button">
+        2. AutoFill
+      </button>
+    </nav>
+
+    <main class="uhc-main">
+      <div id="status-banner" class="uhc-banner hidden"></div>
+
+      <!-- TAB 1: CONNECT -->
+      <section id="tab-connect" class="uhc-panel hidden">
+        <div class="uhc-card">
+          <h2>Extension API Settings</h2>
+          <p class="uhc-muted">
+            Generate your counselor Bearer token in <strong>/admin/extension-settings</strong> and paste it below.
+          </p>
+
+          <label class="uhc-label" for="api-base-url">API Base URL</label>
+          <input
+            id="api-base-url"
+            type="url"
+            class="uhc-input"
+            placeholder="https://unihelpconsultants.com"
+            value="https://unihelpconsultants.com"
+          />
+
+          <label class="uhc-label" for="api-token">Counselor Bearer Token</label>
+          <input
+            id="api-token"
+            type="password"
+            class="uhc-input"
+            placeholder="uhc_ext_..."
+          />
+
+          <button id="save-connect-btn" type="button" class="uhc-btn-primary">
+            Save &amp; Sync Students
+          </button>
+        </div>
+      </section>
+
+      <!-- TAB 2: AUTOFILL -->
+      <section id="tab-autofill" class="uhc-panel">
+        <div class="uhc-card">
+          <div class="uhc-row-between">
+            <label class="uhc-label" for="student-select">Active Student Vault</label>
+            <button id="refresh-student-btn" type="button" class="uhc-btn-ghost" title="Re-fetch student profile & newly uploaded vault PDFs">
+              Refresh Student
+            </button>
+          </div>
+
+          <select id="student-select" class="uhc-select">
+            <option value="">Select a student...</option>
+          </select>
+
+          <div id="student-meta" class="uhc-meta hidden">
+            <div class="uhc-meta-line">
+              <span>Status: <strong id="student-status-val">—</strong></span>
+              <span>Vault Files: <strong id="student-docs-val">0</strong></span>
+            </div>
+            <a id="open-vault-link" href="#" target="_blank" rel="noopener noreferrer" class="uhc-link">
+              Open Student Vault in Admin Panel →
+            </a>
+          </div>
+        </div>
+
+        <div class="uhc-actions-stack">
+          <button id="autofill-all-btn" type="button" class="uhc-btn-primary">
+            Scan &amp; AutoFill Page
+          </button>
+          <button id="attach-docs-only-btn" type="button" class="uhc-btn-gold">
+            Auto-Attach Documents (Empty Slots Only)
+          </button>
+        </div>
+
+        <!-- Last Run Summary -->
+        <div id="run-summary" class="uhc-summary hidden">
+          <div><strong id="sum-fields">0</strong><span>Fields Filled</span></div>
+          <div><strong id="sum-files">0</strong><span>Docs Attached</span></div>
+          <div><strong id="sum-missing">0</strong><span>Missing Docs</span></div>
+        </div>
+
+        <!-- Missing Documents Warning List -->
+        <div id="missing-docs-card" class="uhc-card uhc-card-warn hidden">
+          <div class="uhc-row-between">
+            <h2 class="uhc-warn-title">Missing Documents Flagged</h2>
+            <span id="missing-count-label" class="uhc-warn-count">0</span>
+          </div>
+          <p class="uhc-muted">
+            Highlighted in red on the page. Upload missing PDFs to the Vault, click <strong>Refresh Student</strong>, then run <strong>Auto-Attach Documents</strong>.
+          </p>
+          <div id="missing-docs-list" class="uhc-missing-list"></div>
+        </div>
+
+        <!-- Optional Draft SOP Drawer -->
+        <div id="sop-draft-card" class="uhc-card hidden">
+          <div class="uhc-row-between">
+            <h2 id="sop-draft-title">Draft Statement of Purpose</h2>
+            <button id="close-sop-btn" type="button" class="uhc-btn-ghost">Close</button>
+          </div>
+          <p id="sop-draft-meta" class="uhc-muted"></p>
+          <textarea id="sop-draft-textarea" class="uhc-textarea" rows="11"></textarea>
+          <div class="uhc-row-gap">
+            <button id="copy-sop-btn" type="button" class="uhc-btn-primary">Copy Draft</button>
+            <button id="download-sop-btn" type="button" class="uhc-btn-outline">Download .txt</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

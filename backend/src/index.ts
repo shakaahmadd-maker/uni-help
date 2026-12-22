@@ -12,6 +12,13 @@ import authRouter from "./routes/auth.js";
 import submissionsRouter from "./routes/submissions.js";
 import storiesRouter from "./routes/stories.js";
 import adminsRouter from "./routes/admins.js";
+import {
+  adminVaultRouter,
+  extensionTokensRouter,
+  studentVaultRouter,
+  extensionReleasesAdminRouter,
+} from "./routes/vault.js";
+import extensionRouter from "./routes/extension.js";
 
 dotenv.config();
 
@@ -20,32 +27,40 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const CORS_ORIGIN = process.env.CORS_ORIGIN || "*";
 
-// Security headers
-app.use(helmet());
-
-// Cross-Origin Resource Sharing
+// Security headers (crossOriginResourcePolicy: cross-origin allows Chrome extension to stream document bytes cleanly)
 app.use(
-  cors({
-    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
-      // Allow requests with no origin (like mobile apps, curl, server-to-server)
-      if (!origin) return callback(null, true);
-      if (CORS_ORIGIN === "*") return callback(null, true);
-      const allowedOrigins = CORS_ORIGIN.split(",").map((s) => s.trim().toLowerCase());
-      const lowerOrigin = origin.toLowerCase();
-      if (
-        allowedOrigins.includes(lowerOrigin) ||
-        lowerOrigin.includes("unihelpconsultants.com") ||
-        lowerOrigin.includes("localhost")
-      ) {
-        return callback(null, true);
-      }
-      return callback(null, true); // Permissive for production web domain compatibility
-    },
-    credentials: true,
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
   })
 );
+
+// Cross-Origin Resource Sharing (skip /api/extension/* so extensionCorsMiddleware enforces strict chrome-extension://* allowlist)
+const globalCors = cors({
+  origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+    if (!origin) return callback(null, true);
+    if (CORS_ORIGIN === "*") return callback(null, true);
+    const allowedOrigins = CORS_ORIGIN.split(",").map((s) => s.trim().toLowerCase());
+    const lowerOrigin = origin.toLowerCase();
+    if (
+      allowedOrigins.includes(lowerOrigin) ||
+      lowerOrigin.includes("unihelpconsultants.com") ||
+      lowerOrigin.includes("localhost")
+    ) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+});
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path.startsWith("/api/extension")) {
+    return next();
+  }
+  return globalCors(req, res, next);
+});
 
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
@@ -71,6 +86,11 @@ app.use("/api/auth", authLimiter, authRouter);
 app.use("/api/submissions", submissionsRouter);
 app.use("/api/stories", storiesRouter);
 app.use("/api/admin/credentials", adminsRouter);
+app.use("/api/admin/vault", adminVaultRouter);
+app.use("/api/admin/extension-tokens", extensionTokensRouter);
+app.use("/api/admin/extension/releases", extensionReleasesAdminRouter);
+app.use("/api/vault", authLimiter, studentVaultRouter);
+app.use("/api/extension", extensionRouter);
 
 // Root route health check
 app.get("/", (req: Request, res: Response) => {

@@ -36,6 +36,7 @@ model User {
   lastLoginAt  DateTime?
 
   assignedSubmissions Submission[]
+  vaultProfiles       StudentVaultProfile[]
 
   @@index([email])
   @@index([role])
@@ -84,5 +85,68 @@ model SuccessStory {
   @@map("success_stories")
   @@index([city])
   @@index([isPublished])
+  @@index([createdAt])
+}
+
+model StudentVaultProfile {
+  id            String            @id @default(cuid())
+  studentId     String            @unique
+  userId        String?
+  user          User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  fullName      String
+  email         String?
+  phone         String?
+  extractedJson Json              @default("{}")
+  status        String            @default("draft")
+  updatedAt     DateTime          @updatedAt
+  documents     StudentVaultDoc[]
+
+  @@index([studentId])
+  @@index([email])
+  @@index([status])
+  @@index([updatedAt])
+}
+
+model StudentVaultDoc {
+  id         String              @id @default(cuid())
+  profileId  String
+  profile    StudentVaultProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  docType    String
+  fileName   String
+  mimeType   String
+  fileUrl    String              @db.Text
+  uploadedBy String
+  uploadedAt DateTime            @default(now())
+
+  @@index([profileId])
+  @@index([docType])
+  @@index([uploadedAt])
+}
+
+model ExtensionApiToken {
+  id            String    @id @default(cuid())
+  label         String
+  tokenHash     String    @unique
+  counselorName String
+  createdAt     DateTime  @default(now())
+  lastUsedAt    DateTime?
+  isActive      Boolean   @default(true)
+
+  @@index([isActive])
+  @@index([createdAt])
+}
+
+model ExtensionRelease {
+  id            String   @id @default(cuid())
+  version       String   @unique
+  fileName      String
+  fileUrl       String   @db.Text
+  fileSizeBytes Int
+  changelog     String?  @db.Text
+  isLatest      Boolean  @default(false)
+  uploadedBy    String?
+  createdAt     DateTime @default(now())
+
+  @@index([isLatest])
   @@index([createdAt])
 }

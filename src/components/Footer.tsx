@@ -17,6 +17,7 @@ export default function Footer({ onLinkClick, onCityLinkClick, currentPath, navi
     { label: "Services Framework", id: "services" },
     { label: "Study Destinations", id: "destinations" },
     { label: "Success Stories", id: "success-stories" },
+    { label: "Student Document Vault", id: "my-documents" },
     { label: "Common FAQs Guide", id: "faqs" },
     { label: "Branch Offices", id: "locations" },
     { label: "Client Testimonials", id: "testimonials" },
@@ -58,6 +59,11 @@ export default function Footer({ onLinkClick, onCityLinkClick, currentPath, navi
     
     if (id === "success-stories") {
       navigateTo("/success-stories");
+      return;
+    }
+
+    if (id === "my-documents") {
+      navigateTo("/my-documents");
       return;
     }
 

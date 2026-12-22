@@ -15,7 +15,38 @@ import SuccessStoriesSection from "./components/SuccessStoriesSection";
 import ScholarshipDetailPage from "./components/ScholarshipDetailPage";
 import FaqsPage from "./components/FaqsPage";
 import ImmigrationPages from "./components/ImmigrationPages";
+import StudentVaultPage from "./components/StudentVaultPage";
+import ExtensionSettingsPage from "./components/ExtensionSettingsPage";
+import MyDocumentsPage from "./components/MyDocumentsPage";
 import { MessageCircle } from "lucide-react";
+
+function getStudentVaultIdFromPath(path: string): string | null {
+  const cleanPath = path.split("?")[0].replace(/\/+$/, "");
+  const match = cleanPath.match(/^\/admin\/students\/([^/]+)\/vault$/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+function isVaultDirectoryPath(path: string): boolean {
+  const cleanPath = path.split("?")[0].replace(/\/+$/, "").toLowerCase();
+  return cleanPath === "/admin/vault" || cleanPath === "/admin/students/vault";
+}
+
+function isExtensionSettingsPath(path: string): boolean {
+  const cleanPath = path.split("?")[0].replace(/\/+$/, "").toLowerCase();
+  return cleanPath === "/admin/extension-settings";
+}
+
+function isMyDocumentsPath(path: string): boolean {
+  const cleanPath = path.split("?")[0].replace(/\/+$/, "").toLowerCase();
+  return cleanPath === "/my-documents";
+}
 
 function getCountryIdFromPath(path: string): string | null {
   const decoded = decodeURIComponent(path).toLowerCase().trim();
@@ -147,8 +178,17 @@ export default function App() {
       setActiveSection("scholarships");
     } else if (currentPath === "/faqs" || currentPath === "/faq") {
       setActiveSection("faqs");
-    } else if (currentPath === "/admin" || currentPath === "/login" || currentPath === "/admin-login") {
+    } else if (
+      currentPath === "/admin" ||
+      currentPath === "/login" ||
+      currentPath === "/admin-login" ||
+      getStudentVaultIdFromPath(currentPath) !== null ||
+      isVaultDirectoryPath(currentPath) ||
+      isExtensionSettingsPath(currentPath)
+    ) {
       setActiveSection("admin");
+    } else if (isMyDocumentsPath(currentPath)) {
+      setActiveSection("my-documents");
     } else {
       setActiveSection("home");
     }
@@ -326,6 +366,18 @@ export default function App() {
               onConsult={(item) => handleServiceSelectPrefill(`FAQ: ${item}`)}
             />
           </div>
+        ) : getStudentVaultIdFromPath(currentPath) !== null || isVaultDirectoryPath(currentPath) ? (
+          /* Counselor Student Document Vault & Gemini AI Profile Verification */
+          <StudentVaultPage
+            studentId={getStudentVaultIdFromPath(currentPath) || undefined}
+            onNavigate={navigateTo}
+          />
+        ) : isExtensionSettingsPath(currentPath) ? (
+          /* Counselor Chrome Extension Sync API Settings */
+          <ExtensionSettingsPage onNavigate={navigateTo} />
+        ) : isMyDocumentsPath(currentPath) ? (
+          /* Student Self-Upload Document Portal */
+          <MyDocumentsPage onNavigateHome={() => navigateTo("/")} />
         ) : (currentPath === "/admin" || currentPath === "/login" || currentPath === "/admin-login") ? (
           /* Separate Dedicated Admin Sign In & Dashboard Page for the Whole Team */
           <div className="pt-28 pb-16 bg-slate-950 px-4 md:px-8">
@@ -333,6 +385,7 @@ export default function App() {
               isOpen={true} 
               onClose={() => navigateTo("/")} 
               isFullPage={true} 
+              onNavigate={navigateTo}
             />
           </div>
         ) : (
@@ -416,7 +469,14 @@ export default function App() {
       />
 
       {/* 4. Controls Console Drawer Overlay */}
-      <AdminPanel isOpen={isAdminPanelOpen} onClose={() => setIsAdminPanelOpen(false)} />
+      <AdminPanel
+        isOpen={isAdminPanelOpen}
+        onClose={() => setIsAdminPanelOpen(false)}
+        onNavigate={(path) => {
+          setIsAdminPanelOpen(false);
+          navigateTo(path);
+        }}
+      />
 
       {/* 5. Floating WhatsApp Button & Live Counselor Help Tooltip */}
       <div className="fixed bottom-6 left-6 z-50 flex flex-col items-start gap-2 max-w-[280px] sm:max-w-sm font-sans" id="floating-whatsapp-container">

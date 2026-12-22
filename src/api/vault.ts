@@ -1,0 +1,446 @@
+import { apiRequest, getApiBase, getAuthToken } from "./client";
+
+export const VAULT_DOC_TYPES = [
+  "PASSPORT",
+  "TRANSCRIPT",
+  "DEGREE",
+  "IELTS",
+  "CV",
+  "SOP",
+  "LOR",
+  "EXPERIENCE_LETTER",
+  "BANK_STATEMENT",
+  "OTHER",
+] as const;
+
+export type VaultDocType = (typeof VAULT_DOC_TYPES)[number];
+
+export const VAULT_DOC_TYPE_META: Record<
+  VaultDocType,
+  { label: string; description: string; acceptedFormats: string }
+> = {
+  PASSPORT: {
+    label: "Passport",
+    description: "Bio-data page scan (authoritative for legal name, DOB, passport number & expiry)",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  TRANSCRIPT: {
+    label: "Academic Transcript",
+    description: "Official university / college semester grade sheets and CGPA summary",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  DEGREE: {
+    label: "Degree Certificate",
+    description: "Bachelor's, Master's, or High School graduation certificate",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  IELTS: {
+    label: "IELTS / English Test",
+    description: "Official IELTS, TOEFL, PTE, or Duolingo score report with sub-bands",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  CV: {
+    label: "Curriculum Vitae (CV)",
+    description: "Updated academic or professional resume with contact & employment timeline",
+    acceptedFormats: "PDF, DOC, DOCX",
+  },
+  SOP: {
+    label: "Statement of Purpose",
+    description: "Personal statement or motivation letter for target university program",
+    acceptedFormats: "PDF, DOC, DOCX",
+  },
+  LOR: {
+    label: "Letter of Recommendation",
+    description: "Academic or employer reference letter on official letterhead",
+    acceptedFormats: "PDF, DOC, DOCX, JPG",
+  },
+  EXPERIENCE_LETTER: {
+    label: "Experience Letter",
+    description: "Employment verification letter confirming job title, duties, and dates",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  BANK_STATEMENT: {
+    label: "Bank Statement / Funding",
+    description: "Blocked account, sponsor statement, or scholarship financial proof",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  OTHER: {
+    label: "Other Supporting File",
+    description: "APS certificate, portfolio, birth certificate, or additional evidence",
+    acceptedFormats: "PDF, JPG, PNG, DOC, DOCX",
+  },
+};
+
+export interface ExtractedStudentProfile {
+  fullName: string;
+  surname: string;
+  givenNames: string;
+  dob: string;
+  gender: string;
+  nationality: string;
+  passportNumber: string;
+  passportExpiry: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  postalCode: string;
+  country: string;
+  fatherName: string;
+  motherName: string;
+  highSchool: string;
+  bachelorDegree: string;
+  bachelorUniversity: string;
+  cgpa: string;
+  graduationYear: string;
+  ieltsOverall: string;
+  ieltsBands: string;
+  workExperience: string;
+}
+
+export const EMPTY_EXTRACTED_PROFILE: ExtractedStudentProfile = {
+  fullName: "",
+  surname: "",
+  givenNames: "",
+  dob: "",
+  gender: "",
+  nationality: "",
+  passportNumber: "",
+  passportExpiry: "",
+  email: "",
+  phone: "",
+  address: "",
+  city: "",
+  postalCode: "",
+  country: "",
+  fatherName: "",
+  motherName: "",
+  highSchool: "",
+  bachelorDegree: "",
+  bachelorUniversity: "",
+  cgpa: "",
+  graduationYear: "",
+  ieltsOverall: "",
+  ieltsBands: "",
+  workExperience: "",
+};
+
+export interface StudentVaultDocItem {
+  id: string;
+  profileId?: string;
+  docType: string;
+  fileName: string;
+  mimeType: string;
+  fileUrl?: string;
+  uploadedBy: "student" | "counselor" | string;
+  uploadedAt: string;
+}
+
+export interface StudentVaultSummary {
+  id: string;
+  studentId: string;
+  fullName: string;
+  email?: string | null;
+  phone?: string | null;
+  status: "draft" | "verified";
+  docCount: number;
+  updatedAt: string;
+}
+
+export interface StudentVaultProfileDetail {
+  id: string;
+  studentId: string;
+  fullName: string;
+  email?: string | null;
+  phone?: string | null;
+  extractedJson: ExtractedStudentProfile;
+  status: "draft" | "verified";
+  updatedAt: string;
+  documents: StudentVaultDocItem[];
+}
+
+export interface ExtensionApiTokenItem {
+  id: string;
+  label: string;
+  counselorName: string;
+  createdAt: string;
+  lastUsedAt?: string | null;
+  isActive: boolean;
+}
+
+export interface ExtensionReleaseItem {
+  id: string;
+  version: string;
+  fileName: string;
+  fileSizeBytes: number;
+  changelog?: string | null;
+  isLatest: boolean;
+  uploadedBy?: string | null;
+  createdAt: string;
+  downloadUrl?: string;
+}
+
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error(`Could not read file "${file.name}"`));
+    reader.readAsDataURL(file);
+  });
+}
+
+export const vaultApi = {
+  // Counselor / Admin Endpoints
+  async listProfiles(): Promise<StudentVaultSummary[]> {
+    return apiRequest<StudentVaultSummary[]>("/api/admin/vault", { method: "GET" });
+  },
+
+  async createProfile(payload: {
+    studentId: string;
+    fullName: string;
+    email?: string;
+    phone?: string;
+  }): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>("/api/admin/vault", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getProfile(
+    id: string,
+    query?: { name?: string; email?: string; phone?: string }
+  ): Promise<StudentVaultProfileDetail> {
+    const params = new URLSearchParams();
+    if (query?.name) params.set("name", query.name);
+    if (query?.email) params.set("email", query.email);
+    if (query?.phone) params.set("phone", query.phone);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(id)}${qs}`,
+      { method: "GET" }
+    );
+  },
+
+  async saveProfile(
+    id: string,
+    payload: {
+      fullName?: string;
+      email?: string | null;
+      phone?: string | null;
+      status?: "draft" | "verified";
+      extractedJson?: ExtractedStudentProfile;
+    }
+  ): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async uploadCounselorDocuments(
+    id: string,
+    files: Array<{
+      docType: VaultDocType;
+      fileName: string;
+      mimeType: string;
+      base64Data: string;
+    }>,
+    profileMeta?: { fullName?: string; email?: string; phone?: string }
+  ): Promise<{ uploaded: StudentVaultDocItem[]; profile: StudentVaultProfileDetail }> {
+    return apiRequest<{ uploaded: StudentVaultDocItem[]; profile: StudentVaultProfileDetail }>(
+      `/api/admin/vault/${encodeURIComponent(id)}/documents`,
+      {
+        method: "POST",
+        body: JSON.stringify({ files, ...profileMeta }),
+      }
+    );
+  },
+
+  async deleteCounselorDocument(studentId: string, docId: string): Promise<{ deletedId: string }> {
+    return apiRequest<{ deletedId: string }>(
+      `/api/admin/vault/${encodeURIComponent(studentId)}/documents/${encodeURIComponent(docId)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  async extractWithGemini(
+    id: string
+  ): Promise<{ profile: StudentVaultProfileDetail; documentsProcessed: number }> {
+    return apiRequest<{ profile: StudentVaultProfileDetail; documentsProcessed: number }>(
+      `/api/admin/vault/${encodeURIComponent(id)}/extract`,
+      { method: "POST" }
+    );
+  },
+
+  async fetchCounselorDocumentBlob(docId: string): Promise<{ blob: Blob; contentType: string }> {
+    const token = getAuthToken();
+    const base = getApiBase();
+    const resp = await fetch(
+      `${base}/api/admin/vault/documents/${encodeURIComponent(docId)}/download`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!resp.ok) {
+      throw new Error(`Could not load document (HTTP ${resp.status})`);
+    }
+    const contentType = resp.headers.get("Content-Type") || "application/octet-stream";
+    const blob = await resp.blob();
+    return { blob, contentType };
+  },
+
+  // Extension API Tokens Management
+  async listExtensionTokens(): Promise<ExtensionApiTokenItem[]> {
+    return apiRequest<ExtensionApiTokenItem[]>("/api/admin/extension-tokens", {
+      method: "GET",
+    });
+  },
+
+  async createExtensionToken(payload: {
+    counselorName: string;
+    label: string;
+  }): Promise<{ token: string; record: ExtensionApiTokenItem }> {
+    return apiRequest<{ token: string; record: ExtensionApiTokenItem }>(
+      "/api/admin/extension-tokens",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async revokeExtensionToken(id: string): Promise<{ id: string; isActive: boolean }> {
+    return apiRequest<{ id: string; isActive: boolean }>(
+      `/api/admin/extension-tokens/${encodeURIComponent(id)}/revoke`,
+      { method: "POST" }
+    );
+  },
+
+  // Chrome Extension Releases Distribution
+  async listExtensionReleases(): Promise<ExtensionReleaseItem[]> {
+    return apiRequest<ExtensionReleaseItem[]>("/api/admin/extension/releases", {
+      method: "GET",
+    });
+  },
+
+  async publishExtensionRelease(payload: {
+    file: File;
+    version: string;
+    changelog: string;
+  }): Promise<ExtensionReleaseItem> {
+    const token = getAuthToken();
+    const base = getApiBase();
+    const formData = new FormData();
+    formData.append("file", payload.file);
+    formData.append("version", payload.version.trim());
+    formData.append("changelog", payload.changelog.trim());
+
+    const resp = await fetch(`${base}/api/admin/extension/releases`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || json.success === false) {
+      throw new Error(
+        json?.error?.message || json?.message || `Failed to publish release (HTTP ${resp.status})`
+      );
+    }
+    return (json.data ?? json) as ExtensionReleaseItem;
+  },
+
+  async setLatestExtensionRelease(id: string): Promise<ExtensionReleaseItem> {
+    return apiRequest<ExtensionReleaseItem>(
+      `/api/admin/extension/releases/${encodeURIComponent(id)}/set-latest`,
+      { method: "PATCH" }
+    );
+  },
+
+  async deleteExtensionRelease(id: string): Promise<{ deletedId: string }> {
+    return apiRequest<{ deletedId: string }>(
+      `/api/admin/extension/releases/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  async downloadExtensionRelease(id: string, fileName: string): Promise<void> {
+    const token = getAuthToken();
+    const base = getApiBase();
+    const resp = await fetch(
+      `${base}/api/extension/releases/${encodeURIComponent(id)}/download`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }
+    );
+    if (!resp.ok) {
+      let msg = `Download failed (HTTP ${resp.status})`;
+      try {
+        const errJson = await resp.json();
+        msg = errJson?.error?.message || msg;
+      } catch {}
+      throw new Error(msg);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName || "unihelp-autofill.zip";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  },
+
+  // Student Self-Service Portal (/my-documents)
+  async studentLookup(payload: {
+    email: string;
+    fullName: string;
+    phone?: string;
+    studentId?: string;
+  }): Promise<{
+    id: string;
+    studentId: string;
+    fullName: string;
+    email: string;
+    status: string;
+    updatedAt: string;
+    documents: StudentVaultDocItem[];
+  }> {
+    return apiRequest("/api/vault/student/lookup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async uploadStudentDocuments(
+    studentId: string,
+    email: string,
+    files: Array<{
+      docType: VaultDocType;
+      fileName: string;
+      mimeType: string;
+      base64Data: string;
+    }>
+  ): Promise<{ uploaded: StudentVaultDocItem[] }> {
+    return apiRequest(`/api/vault/student/${encodeURIComponent(studentId)}/documents`, {
+      method: "POST",
+      body: JSON.stringify({ email, files }),
+    });
+  },
+
+  async deleteStudentDocument(
+    studentId: string,
+    docId: string,
+    email: string
+  ): Promise<{ deletedId: string }> {
+    return apiRequest(
+      `/api/vault/student/${encodeURIComponent(studentId)}/documents/${encodeURIComponent(docId)}?email=${encodeURIComponent(email)}`,
+      { method: "DELETE" }
+    );
+  },
+};

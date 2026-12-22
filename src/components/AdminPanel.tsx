@@ -2,7 +2,8 @@ import React, { useState, useEffect } from "react";
 import { 
   X, Shield, Lock, Search, Filter, CheckCircle2, AlertCircle, Clock, 
   Trash2, Eye, MessageSquare, Database, LogIn, LogOut, Check, ChevronDown, 
-  AlertTriangle, RefreshCw, Plus, Award, Star, Upload, Image, Edit, FileText
+  AlertTriangle, RefreshCw, Plus, Award, Star, Upload, Image, Edit, FileText,
+  FolderOpen, KeyRound
 } from "lucide-react";
 import { authApi } from "../api/auth";
 import { submissionsApi } from "../api/submissions";
@@ -30,9 +31,10 @@ interface AdminPanelProps {
   isOpen: boolean;
   onClose: () => void;
   isFullPage?: boolean;
+  onNavigate?: (path: string) => void;
 }
 
-export default function AdminPanel({ isOpen, onClose, isFullPage = false }: AdminPanelProps) {
+export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavigate }: AdminPanelProps) {
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
   const [isSandboxMode, setIsSandboxMode] = useState(() => {
     if (typeof window !== "undefined") {
@@ -1341,7 +1343,25 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false }: Admi
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {onNavigate && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate("/admin/vault")}
+                        className="px-2.5 py-1.5 text-[10px] uppercase font-bold text-slate-950 bg-brand-gold-500 hover:bg-brand-gold-400 rounded transition cursor-pointer flex items-center gap-1"
+                      >
+                        <FolderOpen className="h-3 w-3" /> Student Vaults
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate("/admin/extension-settings")}
+                        className="px-2.5 py-1.5 text-[10px] uppercase font-bold text-blue-100 hover:text-white bg-[#1E3A8A] hover:bg-blue-800 border border-blue-700 rounded transition cursor-pointer flex items-center gap-1"
+                      >
+                        <KeyRound className="h-3 w-3 text-brand-gold-400" /> Extension API
+                      </button>
+                    </>
+                  )}
                   <span className="text-slate-400">
                     Console User: <strong className="text-brand-gold-400 font-mono font-medium">{currentUserEmail === "sandbox@unihelp.com" ? "Sandbox Counsel Team" : (currentUserEmail || "Sandbox Counsel Team")}</strong>
                   </span>
@@ -2254,6 +2274,22 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false }: Admi
                                     </span>
                                   </td>
                                   <td className="p-3.5 text-right space-x-1 whitespace-nowrap">
+                                    {onNavigate && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const params = new URLSearchParams();
+                                          if (uni.name) params.set("name", uni.name);
+                                          if (uni.email) params.set("email", uni.email);
+                                          if (uni.phone) params.set("phone", uni.phone);
+                                          onNavigate(`/admin/students/${encodeURIComponent(uni.id)}/vault?${params.toString()}`);
+                                        }}
+                                        className="p-1 px-2 rounded bg-[#1E3A8A] hover:bg-blue-800 text-white transition text-[10px] uppercase font-bold tracking-wider inline-flex items-center gap-1 cursor-pointer"
+                                        title="Open Student Document Vault & Gemini AI Profile"
+                                      >
+                                        <FolderOpen className="h-3 w-3 text-brand-gold-400" /> Vault
+                                      </button>
+                                    )}
                                     <button
                                       onClick={() => handleOpenInspect(uni)}
                                       id={`inspect-btn-${uni.id}`}
@@ -2384,7 +2420,22 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false }: Admi
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-slate-800 shrink-0">
+                <div className="pt-4 border-t border-slate-800 shrink-0 space-y-2.5">
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const params = new URLSearchParams();
+                        if (selectedInquiry.name) params.set("name", selectedInquiry.name);
+                        if (selectedInquiry.email) params.set("email", selectedInquiry.email);
+                        if (selectedInquiry.phone) params.set("phone", selectedInquiry.phone);
+                        onNavigate(`/admin/students/${encodeURIComponent(selectedInquiry.id)}/vault?${params.toString()}`);
+                      }}
+                      className="w-full py-2.5 bg-[#1E3A8A] hover:bg-blue-800 border border-blue-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <FolderOpen className="h-4 w-4 text-brand-gold-400" /> Open Student Document Vault
+                    </button>
+                  )}
                   <button
                     onClick={handleSaveNotes}
                     id="save-notes-btn"

@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "UniHelp AutoFill AI & Document Vault",
+  "version": "1.0.0",
+  "description": "Autofill university admissions and visa forms from Uni Help Consultants Student Document Vault with Gemini AI.",
+  "permissions": ["activeTab", "scripting", "sidePanel", "storage"],
+  "host_permissions": [
+    "https://unihelpconsultants.com/*",
+    "https://www.unihelpconsultants.com/*",
+    "https://api.unihelpconsultants.com/*",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Open UniHelp AutoFill AI"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
