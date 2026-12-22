@@ -23,6 +23,10 @@ import {
   ExternalLink,
   Check,
   Minus,
+  Zap,
+  ChevronDown,
+  ChevronUp,
+  Puzzle,
 } from "lucide-react";
 import {
   vaultApi,
@@ -180,56 +184,267 @@ interface FieldConfig {
   label: string;
   placeholder?: string;
   multiline?: boolean;
+  rows?: number;
   fullWidth?: boolean;
 }
 
-const PROFILE_FIELD_GROUPS: Array<{ title: string; fields: FieldConfig[] }> = [
+const PROFILE_FIELD_GROUPS: Array<{
+  id: string;
+  title: string;
+  subtitle: string;
+  fields: FieldConfig[];
+}> = [
   {
-    title: "Identity & Passport",
+    id: "identity",
+    title: "Identity, Passport & National ID",
+    subtitle: "Legal name, birth details, passport, CNIC/ID card, and parentage",
     fields: [
-      { key: "fullName", label: "Full Name", placeholder: "Muhammad Ali Khan" },
-      { key: "surname", label: "Surname / Family Name", placeholder: "Khan" },
-      { key: "givenNames", label: "Given Names", placeholder: "Muhammad Ali" },
+      { key: "fullName", label: "Full Name", placeholder: "Mian Imad Shah" },
+      { key: "surname", label: "Surname / Family Name", placeholder: "Shah" },
+      { key: "givenNames", label: "Given Names", placeholder: "Mian Imad" },
       { key: "dob", label: "Date of Birth", placeholder: "YYYY-MM-DD" },
+      { key: "placeOfBirth", label: "Place of Birth", placeholder: "Swat, Pakistan" },
       { key: "gender", label: "Gender", placeholder: "Male / Female" },
       { key: "nationality", label: "Nationality", placeholder: "Pakistani" },
-      { key: "passportNumber", label: "Passport Number", placeholder: "AB1234567" },
+      { key: "nationalId", label: "National ID / CNIC", placeholder: "15604-0427978-9" },
+      { key: "passportNumber", label: "Passport Number", placeholder: "VL1832661" },
       { key: "passportExpiry", label: "Passport Expiry", placeholder: "YYYY-MM-DD" },
       { key: "fatherName", label: "Father's Name", placeholder: "Full legal name" },
       { key: "motherName", label: "Mother's Name", placeholder: "Full legal name" },
     ],
   },
   {
+    id: "contact",
     title: "Contact & Residential Address",
+    subtitle: "Email, phone, full home address, postal code, and online profiles",
     fields: [
       { key: "email", label: "Email Address", placeholder: "student@example.com" },
-      { key: "phone", label: "Phone Number", placeholder: "+92 300 1234567" },
-      { key: "address", label: "Street Address", placeholder: "House #, Street, Sector", fullWidth: true },
-      { key: "city", label: "City", placeholder: "Lahore" },
-      { key: "postalCode", label: "Postal Code", placeholder: "54000" },
+      { key: "phone", label: "Phone Number", placeholder: "(+92) 3444245705" },
+      { key: "linkedinOrPortfolio", label: "LinkedIn / ORCID / Scholar URL", placeholder: "https://linkedin.com/in/..." },
+      { key: "address", label: "Full Residential Address", placeholder: "House #, Street #, Mohalla, Post Office, Tehsil", fullWidth: true },
+      { key: "city", label: "City", placeholder: "Swat" },
+      { key: "postalCode", label: "Postal / ZIP Code", placeholder: "19200" },
       { key: "country", label: "Country", placeholder: "Pakistan" },
     ],
   },
   {
-    title: "Academic History & Language Scores",
+    id: "about",
+    title: "About Me, Target Program & Research Interests",
+    subtitle: "Personal statement summary, target degree abroad, and focus topics",
     fields: [
-      { key: "highSchool", label: "High School / A-Level / FSc", placeholder: "Institution & Year", fullWidth: true },
-      { key: "bachelorDegree", label: "Bachelor's Degree", placeholder: "BS Computer Science" },
-      { key: "bachelorUniversity", label: "Bachelor's University", placeholder: "University of the Punjab" },
-      { key: "cgpa", label: "CGPA / Percentage", placeholder: "3.65 / 4.00" },
-      { key: "graduationYear", label: "Graduation Year", placeholder: "2025" },
-      { key: "ieltsOverall", label: "IELTS Overall Band", placeholder: "7.5" },
-      { key: "ieltsBands", label: "IELTS Sub-Scores", placeholder: "L: 8.0, R: 7.5, W: 7.0, S: 7.5" },
+      { key: "targetDegree", label: "Target Degree / Program Abroad", placeholder: "Master's in Commerce / Ph.D. in Mathematics" },
+      { key: "researchInterests", label: "Research Interests / Specialization", placeholder: "Fractional derivatives, plant metabolomics & biodiversity", fullWidth: false },
+      {
+        key: "aboutMe",
+        label: "About Me / Academic Summary",
+        placeholder: "Concise Europass 'About Me' academic profile & career objective...",
+        multiline: true,
+        rows: 4,
+        fullWidth: true,
+      },
     ],
   },
   {
-    title: "Work & Research Experience",
+    id: "postgrad",
+    title: "Postgraduate & Additional Degrees (M.Phil / Master's / B.Ed)",
+    subtitle: "Master's, M.Phil., B.Ed., or postgraduate diploma records if applicable",
+    fields: [
+      { key: "mastersDegree", label: "Master's / M.Phil. Degree", placeholder: "M.Phil. in Mathematics" },
+      { key: "mastersUniversity", label: "Postgraduate University", placeholder: "University of Swat" },
+      { key: "mastersCgpa", label: "Postgraduate CGPA / Grade", placeholder: "3.2/4.0, Grade: B (80%)" },
+      { key: "mastersDates", label: "Postgraduate Dates", placeholder: "10 Jul 2023 – 13 Aug 2025" },
+      {
+        key: "additionalDegrees",
+        label: "Additional Degrees / Diplomas (e.g. B.Ed., PGD)",
+        placeholder: "Bachelor of Education (B.Ed.) 1.5 Year — Allama Iqbal Open University (2023–2025) — CGPA 2.94/4.0",
+        multiline: true,
+        rows: 2,
+        fullWidth: true,
+      },
+    ],
+  },
+  {
+    id: "bachelor",
+    title: "Bachelor's / Undergraduate Education",
+    subtitle: "Degree title, university, dates, CGPA, credits, EQF level, subjects, and thesis",
+    fields: [
+      { key: "bachelorDegree", label: "Bachelor's Degree / Major", placeholder: "BS in Commerce / BS Botany / BS Mathematics" },
+      { key: "bachelorUniversity", label: "Bachelor's University", placeholder: "University of Malakand / University of Swat" },
+      { key: "bachelorDates", label: "Study Dates", placeholder: "15 Aug 2019 – 3 Aug 2023" },
+      { key: "cgpa", label: "CGPA / Final Grade", placeholder: "3.66/4.0 (Grade A)" },
+      { key: "graduationYear", label: "Graduation Year", placeholder: "2023" },
+      { key: "creditHours", label: "Credit Hours / ECTS", placeholder: "133 Credits" },
+      { key: "eqfLevel", label: "EQF Level", placeholder: "EQF level 6 / EQF level 7" },
+      { key: "bachelorWebsite", label: "University Website", placeholder: "https://uswat.edu.pk/" },
+      {
+        key: "mainSubjects",
+        label: "Main Subjects / Major Coursework",
+        placeholder: "Marketing Management, Financial Management, Consumer Behavior, E-Commerce...",
+        multiline: true,
+        rows: 2,
+        fullWidth: true,
+      },
+      {
+        key: "thesisTitle",
+        label: "Thesis / Research Project Title",
+        placeholder: "METABOLOMIC ANALYSIS AND IN VITRO BIOLOGICAL SCREENING...",
+        multiline: true,
+        rows: 2,
+        fullWidth: true,
+      },
+    ],
+  },
+  {
+    id: "school",
+    title: "School Education — Intermediate (HSSC) & Matric (SSC)",
+    subtitle: "Higher Secondary (FSc / FA / ICS / A-Level) and Secondary School (Matric / O-Level)",
+    fields: [
+      {
+        key: "highSchool",
+        label: "Intermediate (HSSC) / FSc / A-Level",
+        placeholder: "Intermediate (Pre-Engineering) — International Public School & College Kabal (2017–2019) — 66.73% (Grade B)",
+        multiline: true,
+        rows: 2,
+        fullWidth: true,
+      },
+      {
+        key: "matricSsc",
+        label: "Matric (SSC) / O-Level",
+        placeholder: "Secondary School Certificate (SSC) — Garland Model School, Galoch (2015–2017) — 74.36% (Grade A)",
+        multiline: true,
+        rows: 2,
+        fullWidth: true,
+      },
+    ],
+  },
+  {
+    id: "languages",
+    title: "Language Skills & Standardized Tests",
+    subtitle: "Mother tongue, CEFR proficiency levels, IELTS/TOEFL/PTE, and GRE/GMAT/TestDaF",
+    fields: [
+      { key: "motherTongue", label: "Mother Tongue", placeholder: "Pashto / Urdu" },
+      { key: "ieltsOverall", label: "IELTS / English Overall", placeholder: "7.5" },
+      { key: "ieltsBands", label: "IELTS Sub-Scores", placeholder: "L: 8.0, R: 7.5, W: 7.0, S: 7.5" },
+      {
+        key: "otherLanguages",
+        label: "Other Languages (CEFR Listening / Reading / Speaking / Writing)",
+        placeholder: "English (Listening: C1, Reading: C1, Spoken: B2, Writing: C1); Urdu (C1 across all skills)",
+        multiline: true,
+        rows: 2,
+        fullWidth: true,
+      },
+      {
+        key: "otherTestScores",
+        label: "Other Test Scores (GRE / GMAT / TestDaF / Goethe / Duolingo / MOI)",
+        placeholder: "GRE: 315, Medium of Instruction (MOI) Certificate",
+        fullWidth: true,
+      },
+    ],
+  },
+  {
+    id: "work",
+    title: "Work, Teaching & Lab Experience",
+    subtitle: "Roles, organizations, dates, locations, and main responsibilities",
     fields: [
       {
         key: "workExperience",
-        label: "Work Experience Summary",
-        placeholder: "Software Engineer at Acme Tech (2024 - Present)...",
+        label: "Work Experience Entries",
+        placeholder: "Lab Assistant — University of Swat (Sep 2023 – Current) — Set up lab practicals, maintain microscopes...",
         multiline: true,
+        rows: 5,
+        fullWidth: true,
+      },
+    ],
+  },
+  {
+    id: "publications",
+    title: "Publications & Research Output",
+    subtitle: "Published papers, submitted manuscripts, preprints, journals, authors, and DOIs",
+    fields: [
+      {
+        key: "publications",
+        label: "Academic Publications & Submitted Papers",
+        placeholder: "2025 — Controlling worm propagation in wireless sensor networks (Status: Published) — Journal: PLOS ONE, Vol. 20 Issue 11...",
+        multiline: true,
+        rows: 5,
+        fullWidth: true,
+      },
+    ],
+  },
+  {
+    id: "honours_certs_conf",
+    title: "Honours, Awards, Certifications & Conferences",
+    subtitle: "Scholarships, laptop schemes, online courses, trainings, conferences, and seminars",
+    fields: [
+      {
+        key: "honoursAndAwards",
+        label: "Honours, Scholarships & Awards",
+        placeholder: "Prime Minister Laptop Scheme 2023; Merit Scholarship Holder...",
+        multiline: true,
+        rows: 3,
+        fullWidth: true,
+      },
+      {
+        key: "certifications",
+        label: "Certifications & Courses",
+        placeholder: "ADB Institute — Climate Change & Sovereign Risk (Jan 2025); Genomac Bioinformatics Course 201...",
+        multiline: true,
+        rows: 3,
+        fullWidth: true,
+      },
+      {
+        key: "conferencesAndSeminars",
+        label: "Conferences, Seminars & Workshops",
+        placeholder: "5th International Conference on Advances in Biosciences — University of Swat (May 2022)...",
+        multiline: true,
+        rows: 4,
+        fullWidth: true,
+      },
+    ],
+  },
+  {
+    id: "skills_volunteering_refs",
+    title: "Volunteering, Skills, Recommendations & Other Achievements",
+    subtitle: "Community service, soft & digital skills, academic referees, and extra achievements",
+    fields: [
+      {
+        key: "volunteering",
+        label: "Volunteering & Extracurricular Activities",
+        placeholder: "Hyper Forest Initiative in KPK; Flood Rescue Task Force in Swat...",
+        multiline: true,
+        rows: 3,
+        fullWidth: true,
+      },
+      {
+        key: "softSkills",
+        label: "Soft Skills",
+        placeholder: "Communication, Leadership, Critical Thinking, Problem-Solving, Time Management",
+        multiline: true,
+        rows: 2,
+        fullWidth: true,
+      },
+      {
+        key: "digitalSkills",
+        label: "Digital, Lab & Technical Skills",
+        placeholder: "Python, C++, Math Software, Laboratory Software, MS Office, CRM, SEO, Research Databases",
+        multiline: true,
+        rows: 2,
+        fullWidth: true,
+      },
+      {
+        key: "recommendations",
+        label: "Academic / Professional Recommendations & Referees",
+        placeholder: "Dr. Faiz Muhammad Khan — Associate Professor (Mathematics) — drfaiz@uswat.edu.pk...",
+        multiline: true,
+        rows: 5,
+        fullWidth: true,
+      },
+      {
+        key: "otherAchievements",
+        label: "Other Achievements, Patents, Grants & Projects",
+        placeholder: "Additional competitions, leadership roles, capstone projects, or notable accomplishments...",
+        multiline: true,
+        rows: 3,
         fullWidth: true,
       },
     ],
@@ -258,8 +473,10 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [quickReading, setQuickReading] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
   const [queuedFiles, setQueuedFiles] = useState<QueuedUploadFile[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -473,9 +690,34 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       if (otherCount > 0) {
         summaryParts.push(`${otherCount} Other Important ${otherCount === 1 ? "doc" : "docs"}`);
       }
+
+      // Automatically run lightweight instant CV reader when a CV or readable PDF/DOCX/TXT is uploaded
+      const hasReadableCv = res.uploaded.some((d) => {
+        const isCv = String(d.docType || "").toUpperCase() === "CV";
+        const nameLower = String(d.fileName || "").toLowerCase();
+        return (
+          isCv &&
+          (nameLower.endsWith(".pdf") || nameLower.endsWith(".docx") || nameLower.endsWith(".txt"))
+        );
+      });
+
+      let autoReadNote = "";
+      if (hasReadableCv) {
+        try {
+          const qr = await vaultApi.quickReadDocuments(activeProfile.studentId, { overwrite: false });
+          setActiveProfile(qr.profile);
+          setFormState({ ...EMPTY_EXTRACTED_PROFILE, ...(qr.profile.extractedJson || {}) });
+          if (qr.fieldsUpdated.length > 0) {
+            autoReadNote = ` Automatic CV Reader filled ${qr.fieldsUpdated.length} profile fields instantly — review them in AI Profile & Details.`;
+          }
+        } catch {
+          // Non-blocking: upload already succeeded
+        }
+      }
+
       setBanner({
         type: "success",
-        text: `Saved ${summaryParts.join(" and ")} for ${res.profile.fullName}. Files were automatically sorted into their respective tabs.`,
+        text: `Saved ${summaryParts.join(" and ")} for ${res.profile.fullName}. Files were automatically sorted into their respective tabs.${autoReadNote}`,
       });
       if (activeTab === "application_docs" && appCount === 0 && otherCount > 0) {
         setActiveTab("other_docs");
@@ -528,6 +770,45 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       URL.revokeObjectURL(url);
     } catch (err: any) {
       setBanner({ type: "error", text: err?.message || "Could not download document." });
+    }
+  };
+
+  const handleQuickReadCv = async (overwrite = false) => {
+    if (!activeProfile) return;
+    setQuickReading(true);
+    setBanner(null);
+    try {
+      const res = await vaultApi.quickReadDocuments(activeProfile.studentId, { overwrite });
+      setActiveProfile(res.profile);
+      setFormState({ ...EMPTY_EXTRACTED_PROFILE, ...(res.profile.extractedJson || {}) });
+      setStatusValue(res.profile.status);
+      setActiveTab("profile");
+      if (res.documentsProcessed === 0) {
+        setBanner({
+          type: "info",
+          text:
+            res.skippedScannedFiles.length > 0
+              ? `No digital text found (${res.skippedScannedFiles.join(", ")} appear to be scanned images). Click "Extract with Gemini AI" for image/passport OCR.`
+              : "No readable PDF, DOCX, or TXT files found for Quick Read. Upload a digital CV or use Extract with Gemini AI.",
+        });
+      } else {
+        const skippedNote =
+          res.skippedScannedFiles.length > 0
+            ? ` (${res.skippedScannedFiles.length} scanned/image file${res.skippedScannedFiles.length === 1 ? "" : "s"} skipped — use Gemini AI for passport/image OCR.)`
+            : "";
+        setBanner({
+          type: "success",
+          text: `Instant CV Reader parsed ${res.documentsProcessed} document${res.documentsProcessed === 1 ? "" : "s"} (${res.fieldsExtracted} fields detected, ${res.fieldsUpdated.length} fields updated). Review below and click Save & Mark Verified.${skippedNote}`,
+        });
+      }
+      await loadProfilesList();
+    } catch (err: any) {
+      setBanner({
+        type: "error",
+        text: err?.message || "Quick CV Read failed. Try again or use Extract with Gemini AI.",
+      });
+    } finally {
+      setQuickReading(false);
     }
   };
 
@@ -725,28 +1006,44 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate("/admin/extension-settings")}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/15 transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/15 transition cursor-pointer whitespace-nowrap"
             >
-              <KeyRound className="h-3.5 w-3.5 text-[#EAB308]" />
-              Extension Access
+              <Puzzle className="h-3.5 w-3.5 text-[#EAB308]" />
+              Extension &amp; Sync
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleQuickReadCv(false)}
+              disabled={quickReading || !activeProfile || activeProfile.documents.length === 0}
+              title="Instant lightweight CV & PDF/DOCX reader (works immediately with zero API quota)"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-[#1E3A8A] hover:bg-blue-50 text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              {quickReading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Zap className="h-3.5 w-3.5 text-amber-500" />
+              )}
+              {quickReading ? "Reading CV..." : "Auto-Read CV"}
             </button>
 
             <button
               type="button"
               onClick={handleExtractWithGemini}
               disabled={extracting || !activeProfile || activeProfile.documents.length === 0}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#EAB308] hover:bg-[#CA8A04] text-[#1E3A8A] text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+              title="Deep OCR & multi-document extraction with Gemini AI (best for scanned passports & transcripts)"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAB308] hover:bg-[#CA8A04] text-[#1E3A8A] text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
             >
               {extracting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Sparkles className="h-4 w-4" />
+                <Sparkles className="h-3.5 w-3.5" />
               )}
-              {extracting ? "Extracting with Gemini..." : "Extract AI Profile"}
+              {extracting ? "Extracting..." : "Gemini AI OCR"}
             </button>
           </div>
         </div>
@@ -945,6 +1242,37 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                   );
                 })
               )}
+            </div>
+
+            {/* Counselor Chrome Extension Download & Portal Sync Footer */}
+            <div className="p-3.5 border-t border-slate-200 bg-slate-50 space-y-2.5">
+              <div className="flex items-center gap-2">
+                <div className="h-7 w-7 rounded-md bg-[#1E3A8A] text-[#EAB308] flex items-center justify-center shrink-0">
+                  <Puzzle className="h-3.5 w-3.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 truncate">AutoFill Chrome Extension</p>
+                  <p className="text-[11px] text-slate-500 truncate">Download &amp; sync with portal</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <a
+                  href="/downloads/unihelp-autofill-extension.zip"
+                  download="unihelp-autofill-extension.zip"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#EAB308] hover:bg-amber-400 text-[#1E3A8A] text-[11px] font-bold transition"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>Download .zip</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => onNavigate("/admin/extension-settings")}
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-[11px] font-semibold transition cursor-pointer"
+                >
+                  <KeyRound className="h-3 w-3 text-[#EAB308]" />
+                  <span>Sync Token</span>
+                </button>
+              </div>
             </div>
           </aside>
 
@@ -1376,18 +1704,32 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     </div>
                   </div>
                 ) : (
-                  /* TAB 3: FULL-WIDTH STRUCTURED ADMISSIONS PROFILE VERIFICATION */
+                  /* TAB 3: FULL-WIDTH STRUCTURED EUROPASS & ADMISSIONS PROFILE VERIFICATION */
                   <div>
-                    <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-slate-50/40">
                       <div>
                         <h2 className="font-display font-bold text-base text-slate-900">
-                          Structured Admissions Profile
+                          Comprehensive Europass &amp; Admissions Profile
                         </h2>
                         <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                          {completedProfileFields.filled} of {completedProfileFields.total} fields filled · Verify before Chrome Extension AutoFill sync
+                          {completedProfileFields.filled} of {completedProfileFields.total} fields filled · Includes Education, Research, Publications, Awards, Certifications, Skills &amp; Referees
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleQuickReadCv(true)}
+                          disabled={quickReading || !activeProfile || activeProfile.documents.length === 0}
+                          title="Re-read uploaded CV/PDF/DOCX files and refresh fields instantly"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {quickReading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Zap className="h-3.5 w-3.5 text-amber-600" />
+                          )}
+                          Re-Read CV
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleSaveProfile("draft")}
@@ -1407,77 +1749,130 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           ) : (
                             <CheckCircle2 className="h-3.5 w-3.5 text-[#EAB308]" />
                           )}
-                          Save & Mark Verified
+                          Save &amp; Mark Verified
                         </button>
                       </div>
                     </div>
 
-                    <div className="p-5 sm:p-6 space-y-8">
-                      {PROFILE_FIELD_GROUPS.map((group) => (
-                        <div key={group.title} className="space-y-4">
-                          <h3 className="text-sm font-bold text-[#1E3A8A] border-b border-slate-100 pb-2">
-                            {group.title}
-                          </h3>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                            {group.fields.map((field) => (
-                              <div
-                                key={field.key}
-                                className={field.fullWidth ? "sm:col-span-2 lg:col-span-3" : undefined}
-                              >
-                                <label
-                                  htmlFor={`vault-field-${field.key}`}
-                                  className="block text-xs font-semibold text-slate-700 mb-1"
-                                >
-                                  {field.label}
-                                </label>
-                                {field.multiline ? (
-                                  <textarea
-                                    id={`vault-field-${field.key}`}
-                                    rows={3}
-                                    value={formState[field.key] || ""}
-                                    onChange={(e) =>
-                                      setFormState((prev) => ({
-                                        ...prev,
-                                        [field.key]: e.target.value,
-                                      }))
-                                    }
-                                    placeholder={field.placeholder}
-                                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/25 focus:border-[#1E3A8A]"
-                                  />
-                                ) : (
-                                  <input
-                                    id={`vault-field-${field.key}`}
-                                    type="text"
-                                    value={formState[field.key] || ""}
-                                    onChange={(e) =>
-                                      setFormState((prev) => ({
-                                        ...prev,
-                                        [field.key]: e.target.value,
-                                      }))
-                                    }
-                                    placeholder={field.placeholder}
-                                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/25 focus:border-[#1E3A8A]"
-                                  />
-                                )}
+                    <div className="p-5 sm:p-6 space-y-5">
+                      {PROFILE_FIELD_GROUPS.map((group) => {
+                        const groupFilled = group.fields.filter(
+                          (f) => String(formState[f.key] || "").trim().length > 0
+                        ).length;
+                        const isCollapsed = Boolean(collapsedGroups[group.id]);
+
+                        return (
+                          <div
+                            key={group.id}
+                            className="border border-slate-200 rounded-xl overflow-hidden bg-white"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCollapsedGroups((prev) => ({
+                                  ...prev,
+                                  [group.id]: !prev[group.id],
+                                }))
+                              }
+                              className="w-full px-4 sm:px-5 py-3.5 bg-slate-50/70 hover:bg-slate-100/70 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2.5 flex-wrap">
+                                  <h3 className="text-sm font-bold text-[#1E3A8A]">{group.title}</h3>
+                                  <span
+                                    className={`text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-md ${
+                                      groupFilled > 0
+                                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold"
+                                        : "bg-slate-100 text-slate-500 border border-slate-200"
+                                    }`}
+                                  >
+                                    {groupFilled}/{group.fields.length} filled
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-500 mt-0.5">{group.subtitle}</p>
                               </div>
-                            ))}
+                              {isCollapsed ? (
+                                <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" />
+                              ) : (
+                                <ChevronUp className="h-4 w-4 text-slate-500 shrink-0" />
+                              )}
+                            </button>
+
+                            {!isCollapsed && (
+                              <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 border-t border-slate-100">
+                                {group.fields.map((field) => (
+                                  <div
+                                    key={field.key}
+                                    className={
+                                      field.fullWidth ? "sm:col-span-2 lg:col-span-3" : undefined
+                                    }
+                                  >
+                                    <label
+                                      htmlFor={`vault-field-${field.key}`}
+                                      className="block text-xs font-semibold text-slate-700 mb-1"
+                                    >
+                                      {field.label}
+                                    </label>
+                                    {field.multiline ? (
+                                      <textarea
+                                        id={`vault-field-${field.key}`}
+                                        rows={field.rows || 3}
+                                        value={formState[field.key] || ""}
+                                        onChange={(e) =>
+                                          setFormState((prev) => ({
+                                            ...prev,
+                                            [field.key]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder={field.placeholder}
+                                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/25 focus:border-[#1E3A8A]"
+                                      />
+                                    ) : (
+                                      <input
+                                        id={`vault-field-${field.key}`}
+                                        type="text"
+                                        value={formState[field.key] || ""}
+                                        onChange={(e) =>
+                                          setFormState((prev) => ({
+                                            ...prev,
+                                            [field.key]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder={field.placeholder}
+                                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/25 focus:border-[#1E3A8A]"
+                                      />
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
 
                       <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                         <p className="text-xs text-slate-500 tabular-nums">
                           Last updated: {new Date(activeProfile.updatedAt).toLocaleString()}
                         </p>
-                        <button
-                          type="button"
-                          onClick={() => handleSaveProfile("verified")}
-                          disabled={saving}
-                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-sm font-bold transition cursor-pointer disabled:opacity-60"
-                        >
-                          <CheckCircle2 className="h-4 w-4 text-[#EAB308]" />
-                          Save & Mark Verified
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveProfile("draft")}
+                            disabled={saving}
+                            className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+                          >
+                            Save Draft
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveProfile("verified")}
+                            disabled={saving}
+                            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-sm font-bold transition cursor-pointer disabled:opacity-60"
+                          >
+                            <CheckCircle2 className="h-4 w-4 text-[#EAB308]" />
+                            Save &amp; Mark Verified
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>

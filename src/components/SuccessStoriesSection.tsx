@@ -129,37 +129,8 @@ export default function SuccessStoriesSection({
       ? new BroadcastChannel("unihelp_stories_channel")
       : null;
 
-    const handleLocalUpdate = () => {
-      // Load current local stories first to find any active custom stories
-      let localStories: SuccessStory[] = [];
-      const stored = typeof window !== "undefined" ? localStorage.getItem("global_passages_v3_stories") : null;
-      if (stored) {
-        try {
-          localStories = JSON.parse(stored) as SuccessStory[];
-        } catch (e) {
-          // ignore
-        }
-      }
-
-      // Foundational verified stories baseline
-      const baseStories = [...DEFAULT_MOCK_STORIES];
-      const backendStories = lastBackendStories.current || [];
-
-      // Combine backend stories, local stories, and default stories
-      const allCandidateStories = [...backendStories, ...localStories, ...baseStories];
-      const seenIds = new Set<string>();
-      const deduplicated: SuccessStory[] = [];
-
-      for (const s of allCandidateStories) {
-        if (!s || !s.name || !s.review) continue;
-        const key = s.id || s.stampId || `${s.name}-${s.city}`;
-        if (!seenIds.has(key)) {
-          seenIds.add(key);
-          deduplicated.push(s);
-        }
-      }
-
-      deduplicated.sort((a: any, b: any) => {
+    const sortStories = (list: SuccessStory[]): SuccessStory[] => {
+      return [...list].sort((a: any, b: any) => {
         if (a.createdAt && b.createdAt) {
           const timeA = new Date(a.createdAt).getTime();
           const timeB = new Date(b.createdAt).getTime();
@@ -180,18 +151,40 @@ export default function SuccessStoriesSection({
         if (bIsCustom) return 1;
         return aId.localeCompare(bId);
       });
+    };
 
-      setActiveStories(deduplicated);
+    const handleLocalUpdate = () => {
+      // If we already have authoritative backend stories, prefer them directly
+      if (lastBackendStories.current.length > 0) {
+        setActiveStories(sortStories(lastBackendStories.current));
+        return;
+      }
+
+      let localStories: SuccessStory[] = [];
+      const stored = typeof window !== "undefined" ? localStorage.getItem("global_passages_v3_stories") : null;
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            localStories = parsed as SuccessStory[];
+          }
+        } catch (_e) {
+          // ignore
+        }
+      }
+
+      const source = localStories.length > 0 ? localStories : [...DEFAULT_MOCK_STORIES];
+      setActiveStories(sortStories(source));
     };
 
     const fetchBackendStories = () => {
       const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Stories fetch timeout")), 3500)
+        setTimeout(() => reject(new Error("Stories fetch timeout")), 6000)
       );
 
       Promise.race([storiesApi.getAll(), timeoutPromise])
         .then(async (backendStories) => {
-          if (backendStories && backendStories.length > 0) {
+          if (Array.isArray(backendStories) && backendStories.length > 0) {
             const mappedStories: SuccessStory[] = backendStories.map((item) => ({
               id: item.legacyId || item.id,
               name: item.name,
@@ -207,11 +200,11 @@ export default function SuccessStoriesSection({
             }));
 
             const prevCount = lastBackendStories.current.length;
-            lastBackendStories.current = mappedStories;
-            handleLocalUpdate();
-            safeCacheStories(mappedStories);
-            // If new stories arrived, reset carousel to front
-            if (mappedStories.length > prevCount) {
+            const sorted = sortStories(mappedStories);
+            lastBackendStories.current = sorted;
+            safeCacheStories(sorted);
+            setActiveStories(sorted);
+            if (prevCount > 0 && sorted.length > prevCount) {
               setCurrentSlideIndex(0);
             }
           } else {
@@ -219,7 +212,7 @@ export default function SuccessStoriesSection({
           }
         })
         .catch((_err) => {
-          // Gracefully fall back to local/cached stories on timeout or error
+          // Gracefully fall back to local/cached stories on timeout or offline error
           handleLocalUpdate();
         });
     };
@@ -233,9 +226,13 @@ export default function SuccessStoriesSection({
       storiesChannel.onmessage = (event) => {
         if (event.data?.type === "STORIES_UPDATED") {
           if (event.data?.stories && Array.isArray(event.data.stories)) {
-            lastBackendStories.current = event.data.stories;
+            const sorted = sortStories(event.data.stories);
+            lastBackendStories.current = sorted;
+            safeCacheStories(sorted);
+            setActiveStories(sorted);
+          } else {
+            fetchBackendStories();
           }
-          handleLocalUpdate();
           setCurrentSlideIndex(0);
         }
       };

@@ -51,29 +51,59 @@ const EXTRACTED_PROFILE_SCHEMA = {
   type: "object",
   properties: {
     fullName: { type: "string", description: "Full legal name of the student." },
-    surname: { type: "string", description: "Family name / last name as shown on passport." },
-    givenNames: { type: "string", description: "Given / first & middle names as shown on passport." },
+    surname: { type: "string", description: "Family name / last name as shown on passport or CV." },
+    givenNames: { type: "string", description: "Given / first & middle names as shown on passport or CV." },
     dob: { type: "string", description: "Date of birth in YYYY-MM-DD format if available." },
+    placeOfBirth: { type: "string", description: "City and country of birth (e.g. Swat, Pakistan)." },
     gender: { type: "string", description: "Gender (e.g. Male, Female, Other)." },
     nationality: { type: "string", description: "Nationality / citizenship country." },
+    nationalId: { type: "string", description: "National ID card / CNIC number if listed (e.g. 15604-0427978-9)." },
     passportNumber: { type: "string", description: "Passport number exactly as printed." },
     passportExpiry: { type: "string", description: "Passport expiry date in YYYY-MM-DD format if available." },
+    fatherName: { type: "string", description: "Father's full name." },
+    motherName: { type: "string", description: "Mother's full name." },
     email: { type: "string", description: "Student primary email address." },
     phone: { type: "string", description: "Student phone number including country code if available." },
     address: { type: "string", description: "Street residential address." },
     city: { type: "string", description: "Residential city." },
     postalCode: { type: "string", description: "Postal / ZIP code." },
     country: { type: "string", description: "Country of residence." },
-    fatherName: { type: "string", description: "Father's full name." },
-    motherName: { type: "string", description: "Mother's full name." },
-    highSchool: { type: "string", description: "High school / FSc / A-Level institution and completion details." },
-    bachelorDegree: { type: "string", description: "Bachelor's degree title / major (e.g. BS Computer Science)." },
+    linkedinOrPortfolio: { type: "string", description: "LinkedIn, ORCID, Google Scholar, GitHub, or portfolio URL." },
+    aboutMe: { type: "string", description: "Personal summary / About Me / academic objective from CV." },
+    targetDegree: { type: "string", description: "Target degree level or program (e.g. Master's in Commerce, Ph.D. in Mathematics)." },
+    researchInterests: { type: "string", description: "Research focus areas or academic specialization topics." },
+    mastersDegree: { type: "string", description: "Postgraduate / M.Phil. / Master's degree title if completed or in progress." },
+    mastersUniversity: { type: "string", description: "University awarding the M.Phil. or Master's degree." },
+    mastersCgpa: { type: "string", description: "Master's / M.Phil. CGPA, grade, or percentage." },
+    mastersDates: { type: "string", description: "Master's / M.Phil. study date range." },
+    additionalDegrees: { type: "string", description: "Additional degrees/diplomas such as B.Ed., postgraduate diplomas, with institution, dates, and CGPA." },
+    bachelorDegree: { type: "string", description: "Bachelor's degree title / major (e.g. BS Commerce, BS Botany, BS Mathematics)." },
     bachelorUniversity: { type: "string", description: "University awarding the bachelor's degree." },
-    cgpa: { type: "string", description: "CGPA / percentage / grade scale (e.g. 3.65 / 4.00)." },
-    graduationYear: { type: "string", description: "Year of graduation (YYYY)." },
+    bachelorDates: { type: "string", description: "Bachelor's study date range (e.g. 15 Aug 2019 – 3 Aug 2023)." },
+    bachelorWebsite: { type: "string", description: "University official website URL if listed on CV." },
+    cgpa: { type: "string", description: "Bachelor's CGPA / percentage / grade scale (e.g. 3.66/4.0)." },
+    graduationYear: { type: "string", description: "Year of latest university graduation (YYYY)." },
+    creditHours: { type: "string", description: "Total academic credit hours / ECTS credits completed (e.g. 133 Credits)." },
+    eqfLevel: { type: "string", description: "European Qualifications Framework level (e.g. EQF level 6, EQF level 7)." },
+    mainSubjects: { type: "string", description: "Key university major subjects / coursework listed on CV or transcript." },
+    thesisTitle: { type: "string", description: "Bachelor's or Master's research thesis / capstone project title." },
+    highSchool: { type: "string", description: "Intermediate / HSSC / FSc / A-Level qualification, school/college, dates, subjects, and final percentage/grade." },
+    matricSsc: { type: "string", description: "Matric / Secondary School Certificate (SSC) / O-Level qualification, school, dates, and final percentage/grade." },
+    motherTongue: { type: "string", description: "Native / mother tongue language (e.g. Pashto, Urdu)." },
+    otherLanguages: { type: "string", description: "Other languages with CEFR proficiency breakdown (Listening, Reading, Speaking, Writing)." },
     ieltsOverall: { type: "string", description: "IELTS / TOEFL / PTE overall score (e.g. 7.5)." },
-    ieltsBands: { type: "string", description: "Individual test sub-scores (e.g. L: 8.0, R: 7.5, W: 7.0, S: 7.5)." },
-    workExperience: { type: "string", description: "Concise summary of relevant work experience, roles, employers, and dates." },
+    ieltsBands: { type: "string", description: "Individual English test sub-scores (e.g. L: 8.0, R: 7.5, W: 7.0, S: 7.5)." },
+    otherTestScores: { type: "string", description: "Other standardized test scores (GRE, GMAT, SAT, TestDaF, Goethe, Duolingo, MOI)." },
+    workExperience: { type: "string", description: "Structured summary of all work / teaching / lab experience with roles, employers, dates, locations, and key responsibilities." },
+    publications: { type: "string", description: "Academic publications, journal articles, preprints, and submitted manuscripts with year, title, status, authors, journal, and publisher/DOI." },
+    honoursAndAwards: { type: "string", description: "Scholarships, merit awards, laptop schemes, gold medals, dean's list, and academic honours." },
+    certifications: { type: "string", description: "Online/offline certifications, training courses, and diplomas with issuer and dates." },
+    conferencesAndSeminars: { type: "string", description: "Conferences, workshops, camps, and seminars attended or presented at, with dates and venues." },
+    volunteering: { type: "string", description: "Volunteering, community service, and extracurricular leadership activities." },
+    softSkills: { type: "string", description: "Interpersonal and soft skills (e.g. Communication, Leadership, Problem Solving, Time Management)." },
+    digitalSkills: { type: "string", description: "Technical, digital, lab, software, and programming skills (e.g. Python, C++, MS Office, CRM, Research Tools)." },
+    recommendations: { type: "string", description: "Academic or professional referees with Name, Title/Department, Email, Phone, and brief recommendation note." },
+    otherAchievements: { type: "string", description: "Any additional projects, competitions, patents, grants, or notable achievements." },
   },
   required: Object.keys(EMPTY_EXTRACTED_PROFILE),
 };
@@ -139,12 +169,12 @@ export async function extractStudentProfileWithGemini(
 
   inputBlocks.push({
     type: "text",
-    text: `Extract a single standardized student admissions profile JSON from all attached student documents (passports, transcripts, degrees, IELTS/language reports, CVs, SOPs, LORs, experience letters).
+    text: `Extract a comprehensive standardized student admissions profile JSON (Europass + international university admissions format) from all attached student documents (passports, CNIC/ID, Matric SSC, Inter HSSC, transcripts, degrees, IELTS/language reports, CVs, SOPs, LORs, experience letters).
 Rules:
-- Treat PASSPORT as authoritative for surname, givenNames, fullName, dob, gender, nationality, passportNumber, passportExpiry, fatherName/motherName if listed.
-- Treat TRANSCRIPT / DEGREE as authoritative for bachelorDegree, bachelorUniversity, cgpa, graduationYear, highSchool.
-- Treat IELTS as authoritative for ieltsOverall and ieltsBands.
-- Treat CV / EXPERIENCE_LETTER as authoritative for email, phone, address, city, postalCode, country, workExperience.
+- Treat PASSPORT as authoritative for surname, givenNames, fullName, dob, placeOfBirth, gender, nationality, passportNumber, passportExpiry, fatherName/motherName if listed.
+- Treat TRANSCRIPT / DEGREE / MATRIC_SSC / INTER_HSSC as authoritative for mastersDegree, mastersUniversity, mastersCgpa, additionalDegrees, bachelorDegree, bachelorUniversity, cgpa, graduationYear, creditHours, highSchool (Inter/HSSC), and matricSsc (Matric/SSC).
+- Treat IELTS as authoritative for ieltsOverall, ieltsBands, and otherTestScores.
+- Treat CV / EXPERIENCE_LETTER / LOR as authoritative for email, phone, address, city, postalCode, country, nationalId, aboutMe, targetDegree, researchInterests, bachelorDates, bachelorWebsite, eqfLevel, mainSubjects, thesisTitle, motherTongue, otherLanguages, workExperience, publications, honoursAndAwards, certifications, conferencesAndSeminars, volunteering, softSkills, digitalSkills, recommendations, and otherAchievements.
 - Format dates as YYYY-MM-DD whenever unambiguous.
 - If a field is not present in any document, return an empty string "" — never fabricate or guess values.${existingHint}`,
   });
@@ -573,9 +603,9 @@ ${JSON.stringify(params.extractedJson, null, 2)}
 
 Drafting Guidelines:
 1. Write 450–650 words in crisp, formal academic prose (first person, ready for counselor and student review).
-2. Ground all academic credentials (bachelorDegree, bachelorUniversity, cgpa, graduationYear, highSchool), English scores (ieltsOverall/ieltsBands), and workExperience strictly in the provided Student Profile JSON. Never invent fictional employers, publications, or grades.
+2. Ground all academic credentials (mastersDegree, bachelorDegree, bachelorUniversity, cgpa, thesisTitle, mainSubjects, graduationYear, highSchool, matricSsc), publications, honoursAndAwards, certifications, conferencesAndSeminars, volunteering, skills, English/language scores, and workExperience strictly in the provided Student Profile JSON. Never invent fictional employers, publications, or grades.
 3. Where specific university modules or research labs should be confirmed by the student before final submission, insert a clear bracketed placeholder like [Insert specific faculty/course interest] rather than fabricating facts.
-4. Structure cleanly: Opening motivation & fit for target program -> Academic background & achievements -> Practical/work experience -> Why this specific university & country -> Post-graduation career vision & closing.
+4. Structure cleanly: Opening motivation & fit for target program -> Academic background, thesis & research/publications -> Practical experience, awards & certifications -> Why this specific university & country -> Post-graduation career vision & closing.
 5. Sign off with the student's fullName (${params.fullName || params.extractedJson.fullName || "Applicant"}).`;
 
   const interaction = await withRetry(() =>

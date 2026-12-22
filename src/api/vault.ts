@@ -84,30 +84,68 @@ export const VAULT_DOC_TYPE_META: Record<
 };
 
 export interface ExtractedStudentProfile {
+  // Identity, Passport & National ID
   fullName: string;
   surname: string;
   givenNames: string;
   dob: string;
+  placeOfBirth: string;
   gender: string;
   nationality: string;
+  nationalId: string;
   passportNumber: string;
   passportExpiry: string;
+  fatherName: string;
+  motherName: string;
+  // Contact & Residential Address
   email: string;
   phone: string;
   address: string;
   city: string;
   postalCode: string;
   country: string;
-  fatherName: string;
-  motherName: string;
-  highSchool: string;
+  linkedinOrPortfolio: string;
+  // About Me & Study Goals
+  aboutMe: string;
+  targetDegree: string;
+  researchInterests: string;
+  // Postgraduate & Additional Higher Education
+  mastersDegree: string;
+  mastersUniversity: string;
+  mastersCgpa: string;
+  mastersDates: string;
+  additionalDegrees: string;
+  // Bachelor's / Undergraduate Education
   bachelorDegree: string;
   bachelorUniversity: string;
+  bachelorDates: string;
+  bachelorWebsite: string;
   cgpa: string;
   graduationYear: string;
+  creditHours: string;
+  eqfLevel: string;
+  mainSubjects: string;
+  thesisTitle: string;
+  // School Education (Inter/HSSC & Matric/SSC)
+  highSchool: string;
+  matricSsc: string;
+  // Language Skills & Standardized Tests
+  motherTongue: string;
+  otherLanguages: string;
   ieltsOverall: string;
   ieltsBands: string;
+  otherTestScores: string;
+  // Experience, Research & Achievements
   workExperience: string;
+  publications: string;
+  honoursAndAwards: string;
+  certifications: string;
+  conferencesAndSeminars: string;
+  volunteering: string;
+  softSkills: string;
+  digitalSkills: string;
+  recommendations: string;
+  otherAchievements: string;
 }
 
 export const EMPTY_EXTRACTED_PROFILE: ExtractedStudentProfile = {
@@ -115,26 +153,56 @@ export const EMPTY_EXTRACTED_PROFILE: ExtractedStudentProfile = {
   surname: "",
   givenNames: "",
   dob: "",
+  placeOfBirth: "",
   gender: "",
   nationality: "",
+  nationalId: "",
   passportNumber: "",
   passportExpiry: "",
+  fatherName: "",
+  motherName: "",
   email: "",
   phone: "",
   address: "",
   city: "",
   postalCode: "",
   country: "",
-  fatherName: "",
-  motherName: "",
-  highSchool: "",
+  linkedinOrPortfolio: "",
+  aboutMe: "",
+  targetDegree: "",
+  researchInterests: "",
+  mastersDegree: "",
+  mastersUniversity: "",
+  mastersCgpa: "",
+  mastersDates: "",
+  additionalDegrees: "",
   bachelorDegree: "",
   bachelorUniversity: "",
+  bachelorDates: "",
+  bachelorWebsite: "",
   cgpa: "",
   graduationYear: "",
+  creditHours: "",
+  eqfLevel: "",
+  mainSubjects: "",
+  thesisTitle: "",
+  highSchool: "",
+  matricSsc: "",
+  motherTongue: "",
+  otherLanguages: "",
   ieltsOverall: "",
   ieltsBands: "",
+  otherTestScores: "",
   workExperience: "",
+  publications: "",
+  honoursAndAwards: "",
+  certifications: "",
+  conferencesAndSeminars: "",
+  volunteering: "",
+  softSkills: "",
+  digitalSkills: "",
+  recommendations: "",
+  otherAchievements: "",
 };
 
 export interface StudentVaultDocItem {
@@ -285,6 +353,25 @@ export const vaultApi = {
     return apiRequest<{ profile: StudentVaultProfileDetail; documentsProcessed: number }>(
       `/api/admin/vault/${encodeURIComponent(id)}/extract`,
       { method: "POST" }
+    );
+  },
+
+  async quickReadDocuments(
+    id: string,
+    options?: { overwrite?: boolean }
+  ): Promise<{
+    profile: StudentVaultProfileDetail;
+    documentsProcessed: number;
+    fieldsExtracted: number;
+    fieldsUpdated: string[];
+    skippedScannedFiles: string[];
+  }> {
+    return apiRequest(
+      `/api/admin/vault/${encodeURIComponent(id)}/quick-read`,
+      {
+        method: "POST",
+        body: JSON.stringify({ overwrite: Boolean(options?.overwrite) }),
+      }
     );
   },
 

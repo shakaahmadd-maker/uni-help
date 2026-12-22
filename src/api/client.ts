@@ -68,19 +68,37 @@ export async function apiRequest<T = any>(
 
   try {
     const response = await fetch(url, {
+      cache: "no-store",
       ...options,
       headers,
     });
 
-    const data: ApiResponse<T> = await response.json();
-
-    if (!response.ok || !data.success) {
-      const errMessage = data.error?.message || `Request failed with status ${response.status}`;
-      const errCode = data.error?.code || `HTTP_${response.status}`;
-      throw new ApiError(errMessage, errCode, data.error?.details);
+    const contentType = response.headers.get("content-type") || "";
+    let data: ApiResponse<T> | any = null;
+    if (contentType.includes("application/json")) {
+      data = await response.json();
+    } else {
+      const text = await response.text();
+      if (!response.ok) {
+        throw new ApiError(
+          text ? text.slice(0, 200) : `Request failed with status ${response.status}`,
+          `HTTP_${response.status}`
+        );
+      }
+      return text as unknown as T;
     }
 
-    return data.data as T;
+    if (!response.ok || data?.success === false) {
+      const errMessage = data?.error?.message || `Request failed with status ${response.status}`;
+      const errCode = data?.error?.code || `HTTP_${response.status}`;
+      throw new ApiError(errMessage, errCode, data?.error?.details);
+    }
+
+    // Support endpoints returning { success: true, data } as well as health endpoints returning { status: "ok" }
+    if (data && typeof data === "object" && "data" in data && data.data !== undefined) {
+      return data.data as T;
+    }
+    return data as T;
   } catch (err: any) {
     if (err instanceof ApiError) {
       throw err;

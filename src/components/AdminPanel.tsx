@@ -3,7 +3,7 @@ import {
   X, Shield, Lock, Search, Filter, CheckCircle2, AlertCircle, Clock, 
   Trash2, Eye, MessageSquare, Database, LogIn, LogOut, Check, ChevronDown, 
   AlertTriangle, RefreshCw, Plus, Award, Star, Upload, Image, Edit, FileText,
-  FolderOpen, KeyRound
+  FolderOpen, KeyRound, Download, Puzzle
 } from "lucide-react";
 import { authApi } from "../api/auth";
 import { submissionsApi } from "../api/submissions";
@@ -106,184 +106,246 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
   
   // Custom admin credentials store states
   interface AdminCredential {
+    id?: string;
     email: string;
-    password?: string;
+    name?: string;
     createdAt: string;
     role: string;
+    isActive?: boolean;
   }
+
+  const ADMIN_ROLE_OPTIONS = [
+    { value: "SUPER_ADMIN", label: "Super Admin (Full Control)" },
+    { value: "ADMIN", label: "Admin (Manage Team & Content)" },
+    { value: "ADMISSIONS_COACH", label: "Admissions Coach" },
+    { value: "VISA_SPECIALIST", label: "Visa Compliance Officer" },
+    { value: "OPERATIONS_LEAD", label: "Branch Operations Director" },
+    { value: "COUNSELOR", label: "Senior Education Advisor" },
+  ] as const;
+
+  const formatAdminRoleLabel = (role: string) => {
+    const found = ADMIN_ROLE_OPTIONS.find((opt) => opt.value === role);
+    if (found) return found.label.split(" (")[0];
+    return role.replace(/_/g, " ");
+  };
+
   const [adminCredentials, setAdminCredentials] = useState<AdminCredential[]>([]);
+  const [credentialsLoading, setCredentialsLoading] = useState(false);
+  const [credentialsSaving, setCredentialsSaving] = useState(false);
+  const [credentialsError, setCredentialsError] = useState<string | null>(null);
   const [loginTab, setLoginTab] = useState<"credentials" | "google">("credentials");
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
 
+  const [newAdminName, setNewAdminName] = useState("");
   const [newAdminEmail, setNewAdminEmail] = useState("");
   const [newAdminPassword, setNewAdminPassword] = useState("");
-  const [newAdminRole, setNewAdminRole] = useState("Admissions Coach");
-  
-  const [editingCredEmail, setEditingCredEmail] = useState<string | null>(null);
+  const [newAdminRole, setNewAdminRole] = useState("ADMIN");
+
+  const [editingCredId, setEditingCredId] = useState<string | null>(null);
   const [editingCredPassword, setEditingCredPassword] = useState("");
 
-  // Load Admin Credentials on Mount / Open / User change
+  // Inline feedback banner & confirmation dialog (never use blocked window.alert / window.confirm)
+  const [statusBanner, setStatusBanner] = useState<{
+    type: "success" | "error" | "info";
+    text: string;
+  } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+
+  const showBanner = (type: "success" | "error" | "info", text: string) => {
+    setStatusBanner({ type, text });
+  };
+
+  const isAuthFailureError = (err: any) => {
+    const code = String(err?.code || "").toUpperCase();
+    const msg = String(err?.message || "").toLowerCase();
+    return (
+      code === "UNAUTHORIZED" ||
+      code === "INVALID_TOKEN" ||
+      code === "HTTP_401" ||
+      msg.includes("expired") ||
+      msg.includes("authorization token") ||
+      msg.includes("invalid or expired")
+    );
+  };
+
+  const handleSessionExpired = () => {
+    setAuthToken(null);
+    setIsAdminLoggedIn(false);
+    setLoginError("Your administrator session expired. Please sign in again to save changes.");
+    showBanner("error", "Session expired. Please sign in again.");
+  };
+
+  // Load Admin Credentials directly from live PostgreSQL backend API
   const loadCredentials = async () => {
-    // 1. Initial load from local storage
-    let localList: AdminCredential[] = [];
-    const stored = localStorage.getItem("unihelp_admin_credentials");
-    if (stored) {
-      try {
-        localList = JSON.parse(stored);
-      } catch (e) {
-        localList = [];
-      }
+    const token = getAuthToken();
+    if (!token || isSandboxMode) {
+      setAdminCredentials([]);
+      return;
     }
-    if (localList.length === 0) {
-      localList = [
-        { email: "admin@unihelp.com", password: "••••••••", createdAt: new Date().toISOString(), role: "Super Admin" },
-        { email: "shaka.ahmadd@gmail.com", password: "••••••••", createdAt: new Date().toISOString(), role: "Super Admin" }
-      ];
-      localStorage.setItem("unihelp_admin_credentials", JSON.stringify(localList));
-    }
-    
-    // 2. Fetch live credentials list from self-hosted PostgreSQL backend API
-    if (currentUserEmail && !isSandboxMode) {
-      try {
-        const liveUsers = await authApi.getAdminCredentials();
-        if (liveUsers && liveUsers.length > 0) {
-          const mapped: AdminCredential[] = liveUsers.map((u: any) => ({
-            email: u.email,
-            password: "••••••••",
-            role: u.role || "Admissions Coach",
-            createdAt: u.createdAt || new Date().toISOString(),
-          }));
-          setAdminCredentials(mapped);
+
+    setCredentialsLoading(true);
+    setCredentialsError(null);
+    try {
+      const liveUsers = await authApi.getAdminCredentials();
+      if (Array.isArray(liveUsers)) {
+        const mapped: AdminCredential[] = liveUsers.map((u: any) => ({
+          id: u.id,
+          email: u.email,
+          name: u.name || "",
+          role: u.role || "ADMIN",
+          isActive: u.isActive !== undefined ? Boolean(u.isActive) : true,
+          createdAt: u.createdAt || new Date().toISOString(),
+        }));
+        setAdminCredentials(mapped);
+        // Cache safe metadata only (never passwords)
+        try {
           localStorage.setItem("unihelp_admin_credentials", JSON.stringify(mapped));
-          return;
-        }
-      } catch (err) {
-        console.warn("Backend API admin_credentials fetch restricted or unconfigured: ", err);
+        } catch (_e) {}
       }
+    } catch (err: any) {
+      console.error("Failed to fetch admin accounts from backend:", err);
+      if (isAuthFailureError(err)) {
+        handleSessionExpired();
+      } else {
+        setCredentialsError(
+          err?.message || "Could not load staff accounts from PostgreSQL. Ensure you are signed in as an Admin or Super Admin."
+        );
+      }
+    } finally {
+      setCredentialsLoading(false);
     }
-    
-    // Fallback to local
-    setAdminCredentials(localList);
   };
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && isAdminLoggedIn) {
       loadCredentials();
     }
-  }, [isOpen, currentUserEmail]);
-
-  const saveCredentialsToStorage = (updated: AdminCredential[]) => {
-    setAdminCredentials(updated);
-    localStorage.setItem("unihelp_admin_credentials", JSON.stringify(updated));
-  };
+  }, [isOpen, isAdminLoggedIn, currentUserEmail]);
 
   const handleAddCredential = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAdminEmail.trim() || !newAdminPassword.trim()) {
-      alert("Please fill in both email and password.");
-      return;
-    }
-
     const emailLower = newAdminEmail.trim().toLowerCase();
-    
-    // Check if duplicate email
-    if (adminCredentials.some(c => c.email.toLowerCase() === emailLower)) {
-      alert(`An admin account with email ${newAdminEmail} already exists.`);
+    const passwordClean = newAdminPassword.trim();
+
+    if (!emailLower || !passwordClean) {
+      showBanner("error", "Please fill in both email and password.");
       return;
     }
 
-    const newCred: AdminCredential = {
-      email: emailLower,
-      password: newAdminPassword,
-      role: newAdminRole,
-      createdAt: new Date().toISOString()
-    };
+    if (passwordClean.length < 6) {
+      showBanner("error", "Password must be at least 6 characters long.");
+      return;
+    }
 
-    // 1. Save to/Update in Backend API
+    if (!getAuthToken()) {
+      handleSessionExpired();
+      return;
+    }
+
+    setCredentialsSaving(true);
+    setCredentialsError(null);
     try {
-      await authApi.createAdminCredential({
+      const created = await authApi.createAdminCredential({
         email: emailLower,
-        password: newAdminPassword,
+        password: passwordClean,
+        name: newAdminName.trim() || emailLower.split("@")[0],
         role: newAdminRole,
       });
-    } catch (err) {
-      console.warn("Backend API provision returned warning, stored locally:", err);
-    }
 
-    const updated = [...adminCredentials, newCred];
-    saveCredentialsToStorage(updated);
-    
-    setNewAdminEmail("");
-    setNewAdminPassword("");
-    setNewAdminRole("Admissions Coach");
-    
-    alert(`Successfully registered team administrative credentials for: ${emailLower}`);
-    loadCredentials();
-  };
+      setNewAdminName("");
+      setNewAdminEmail("");
+      setNewAdminPassword("");
+      setNewAdminRole("ADMIN");
 
-  const handleDeleteCredential = async (email: string) => {
-    if (email.toLowerCase() === "admin@unihelp.com") {
-      alert("The default master admin account 'admin@unihelp.com' cannot be deleted to prevent accidental lockouts.");
-      return;
-    }
-    
-    if (currentUserEmail?.toLowerCase() === email.toLowerCase()) {
-      alert("You cannot delete the admin account you are currently logged in with.");
-      return;
-    }
-
-    if (!window.confirm(`Are you sure you want to permanently delete admin access for '${email}'?`)) {
-      return;
-    }
-
-    // Delete via Backend API
-    try {
-      await authApi.deleteAdminCredential(email.toLowerCase());
-    } catch (err) {
-      console.warn("Backend account delete failed, removing locally:", err);
-    }
-
-    const updated = adminCredentials.filter(c => c.email.toLowerCase() !== email.toLowerCase());
-    saveCredentialsToStorage(updated);
-    loadCredentials();
-  };
-
-  const handleUpdatePassword = async (email: string, newPass: string) => {
-    if (!newPass.trim()) {
-      alert("Password cannot be empty.");
-      return;
-    }
-
-    const emailLower = email.toLowerCase().trim();
-
-    try {
-      // 1. If we are live, update password in backend API
-      if (!isSandboxMode) {
-        await authApi.updateAdminCredential(emailLower, {
-          password: newPass.trim()
-        });
+      showBanner(
+        "success",
+        `Admin account saved to PostgreSQL for ${created?.email || emailLower} (${formatAdminRoleLabel(created?.role || newAdminRole)}).`
+      );
+      await loadCredentials();
+    } catch (err: any) {
+      console.error("Backend API admin creation failed:", err);
+      if (isAuthFailureError(err)) {
+        handleSessionExpired();
+      } else {
+        const msg = err?.message || "Failed to create admin account in PostgreSQL.";
+        setCredentialsError(msg);
+        showBanner("error", msg);
       }
+    } finally {
+      setCredentialsSaving(false);
+    }
+  };
 
-      // 2. Update local state cache
-      const updated = adminCredentials.map(c => 
-        c.email.toLowerCase() === emailLower ? { ...c, password: newPass.trim() } : c
-      );
-      saveCredentialsToStorage(updated);
-      setEditingCredEmail(null);
-      alert(`Successfully changed administrative password directly for: ${emailLower}`);
-      loadCredentials();
-    } catch (err) {
-      console.error("Firestore team account update password failed: ", err);
-      // Fallback
-      const updated = adminCredentials.map(c => 
-        c.email.toLowerCase() === emailLower ? { ...c, password: newPass.trim() } : c
-      );
-      saveCredentialsToStorage(updated);
-      setEditingCredEmail(null);
-      alert("Notice: Local password updated. Sync is offline/sandboxed.");
-      loadCredentials();
+  const handleDeleteCredential = (cred: AdminCredential) => {
+    if (cred.email.toLowerCase() === "admin@unihelp.com") {
+      showBanner("error", "The default master admin account 'admin@unihelp.com' cannot be deleted.");
+      return;
+    }
+
+    if (currentUserEmail?.toLowerCase() === cred.email.toLowerCase()) {
+      showBanner("error", "You cannot delete the admin account you are currently logged in with.");
+      return;
+    }
+
+    setPendingConfirm({
+      title: "Delete Staff Account",
+      message: `Permanently delete admin access for '${cred.email}' from PostgreSQL?`,
+      confirmLabel: "Delete Account",
+      onConfirm: async () => {
+        setPendingConfirm(null);
+        setCredentialsError(null);
+        try {
+          const targetId = cred.id || cred.email.toLowerCase();
+          await authApi.deleteAdminCredential(targetId);
+          showBanner("success", `Removed staff account '${cred.email}' from PostgreSQL.`);
+          await loadCredentials();
+        } catch (err: any) {
+          console.error("Backend account delete failed:", err);
+          if (isAuthFailureError(err)) {
+            handleSessionExpired();
+          } else {
+            const msg = err?.message || "Failed to delete staff account from PostgreSQL.";
+            setCredentialsError(msg);
+            showBanner("error", msg);
+          }
+        }
+      },
+    });
+  };
+
+  const handleUpdatePassword = async (cred: AdminCredential, newPass: string) => {
+    const cleanPass = newPass.trim();
+    if (cleanPass.length < 6) {
+      showBanner("error", "New password must be at least 6 characters long.");
+      return;
+    }
+
+    setCredentialsError(null);
+    try {
+      const targetId = cred.id || cred.email.toLowerCase();
+      await authApi.updateAdminCredential(targetId, {
+        password: cleanPass,
+      });
+      setEditingCredId(null);
+      setEditingCredPassword("");
+      showBanner("success", `Password updated in PostgreSQL for ${cred.email}.`);
+      await loadCredentials();
+    } catch (err: any) {
+      console.error("Admin password update failed:", err);
+      if (isAuthFailureError(err)) {
+        handleSessionExpired();
+      } else {
+        const msg = err?.message || "Failed to update password in PostgreSQL.";
+        setCredentialsError(msg);
+        showBanner("error", msg);
+      }
     }
   };
 
@@ -362,46 +424,45 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
   const isFormPerfect = isNameValid && hasFirstAndLastName && isCountrySelected && isProgramValid && isVisaDateValid && isTestimonialValid && isPicSizeOk && isStampSizeOk;
   
   // Load Success Stories on Panel Open and on Mount
+  const fetchLiveStories = async () => {
+    try {
+      const backendStories = await storiesApi.getAll();
+      if (Array.isArray(backendStories)) {
+        const mappedStories: SuccessStory[] = backendStories.map((item) => ({
+          id: item.legacyId || item.id,
+          name: item.name,
+          city: item.city,
+          stream: item.stream,
+          review: item.review,
+          rating: item.rating,
+          clientPic: item.clientPic || "",
+          visaStamp: item.visaStamp || "",
+          maskedName: item.maskedName || "A*** S***",
+          stampId: item.stampId || `STAMP-${item.id.slice(-4)}`,
+          visaGrantDate: item.visaGrantDate || "",
+        }));
+        setActiveStories(mappedStories);
+        safeSetStoriesStorage(mappedStories);
+      }
+    } catch (err) {
+      console.warn("Backend API stories fetch offline or loading, using local cache:", err);
+    }
+  };
+
   useEffect(() => {
-    // 1. Initial quick load from local cache
     let localStories: SuccessStory[] = [];
     const stored = typeof window !== "undefined" ? localStorage.getItem("global_passages_v3_stories") : null;
     if (stored) {
       try {
         localStories = JSON.parse(stored) as SuccessStory[];
-      } catch (e) {
+      } catch (_e) {
         localStories = [...DEFAULT_MOCK_STORIES];
       }
     } else {
       localStories = [...DEFAULT_MOCK_STORIES];
     }
     setActiveStories(localStories);
-
-    // 2. Unconditionally fetch live success stories from full-stack backend API
-    storiesApi.getAll()
-      .then(async (backendStories) => {
-        if (backendStories && backendStories.length > 0) {
-          const mappedStories: SuccessStory[] = backendStories.map((item) => ({
-            id: item.legacyId || item.id,
-            name: item.name,
-            city: item.city,
-            stream: item.stream,
-            review: item.review,
-            rating: item.rating,
-            clientPic: item.clientPic || "",
-            visaStamp: item.visaStamp || "",
-            maskedName: item.maskedName || "A*** S***",
-            stampId: item.stampId || `STAMP-${item.id.slice(-4)}`,
-            visaGrantDate: item.visaGrantDate || "",
-          }));
-
-          setActiveStories(mappedStories);
-          safeSetStoriesStorage(mappedStories);
-        }
-      })
-      .catch((err) => {
-        console.warn("Backend API stories fetch offline or loading, using local cache:", err);
-      });
+    fetchLiveStories();
   }, [isOpen]);
 
   const saveStoriesToStorage = async (updated: SuccessStory[]) => {
@@ -551,8 +612,7 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
 
   // Auth Functions
   const handleGoogleLogin = async () => {
-    // Self-hosted PostgreSQL Admin Login recommendation
-    alert("Please sign in using your administrator email and password configured in PostgreSQL via the admin seed script.");
+    setLoginError("Please sign in using your administrator email and password.");
   };
 
   const handleLogout = async () => {
@@ -566,6 +626,8 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
       setIsSandboxMode(false);
       setSelectedInquiry(null);
       setSubmissions([]);
+      setAdminCredentials([]);
+      setStatusBanner(null);
     }
   };
 
@@ -577,39 +639,50 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
     setLoading(false);
   };
 
-  // Status and Notes Management Operations
+  // Status and Notes Management Operations (Authoritative PostgreSQL first)
   const handleUpdateStatus = async (inquiryId: string, newStatus: "NEW" | "CONTACTED" | "RESOLVED" | "DELETED") => {
     setUpdatingId(inquiryId);
     const rightNow = new Date().toISOString();
 
-    // 1. Modify in Local Cache first (always available!)
-    const localQueue = JSON.parse(localStorage.getItem("unihelp_local_submissions") || "[]");
-    const updatedLocal = localQueue.map((item: any) => {
-      if (item.id === inquiryId) {
-        return { ...item, status: newStatus, updatedAt: rightNow };
-      }
-      return item;
-    });
-    localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedLocal));
-
-    if (isSandboxMode || dbStatus !== "ACTIVE") {
-      // Sandbox update sync
-      setSubmissions(updatedLocal);
+    if (isSandboxMode || !getAuthToken()) {
+      const updatedList = submissions.map((item) =>
+        item.id === inquiryId ? { ...item, status: newStatus, updatedAt: rightNow } : item
+      );
+      setSubmissions(updatedList);
+      localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedList));
       if (selectedInquiry?.id === inquiryId) {
-        setSelectedInquiry(prev => prev ? { ...prev, status: newStatus, updatedAt: rightNow } : null);
+        setSelectedInquiry((prev) => (prev ? { ...prev, status: newStatus, updatedAt: rightNow } : null));
       }
       setUpdatingId(null);
       return;
     }
 
-    // 2. Modify in server database
     try {
-      await submissionsApi.update(inquiryId, {
+      const saved = await submissionsApi.update(inquiryId, {
         status: newStatus as any,
       });
-      console.log("Recorded status update inside PostgreSQL.");
-    } catch (err) {
-      console.warn("Backend API update failed, preserved locally:", err);
+      const updatedList = submissions.map((item) =>
+        item.id === inquiryId
+          ? { ...item, status: (saved?.status as any) || newStatus, updatedAt: saved?.updatedAt || rightNow }
+          : item
+      );
+      setSubmissions(updatedList);
+      localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedList));
+      if (selectedInquiry?.id === inquiryId) {
+        setSelectedInquiry((prev) =>
+          prev
+            ? { ...prev, status: (saved?.status as any) || newStatus, updatedAt: saved?.updatedAt || rightNow }
+            : null
+        );
+      }
+      showBanner("success", `Inquiry status updated to ${newStatus} in PostgreSQL.`);
+    } catch (err: any) {
+      console.error("Backend API status update failed:", err);
+      if (isAuthFailureError(err)) {
+        handleSessionExpired();
+      } else {
+        showBanner("error", err?.message || "Failed to update inquiry status in PostgreSQL.");
+      }
     } finally {
       setUpdatingId(null);
     }
@@ -620,67 +693,85 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
     setLoading(true);
     const rightNow = new Date().toISOString();
 
-    // 1. Save locally
-    const localQueue = JSON.parse(localStorage.getItem("unihelp_local_submissions") || "[]");
-    const updatedLocal = localQueue.map((item: any) => {
-      if (item.id === selectedInquiry.id) {
-        return { ...item, notes: adminNotesText, updatedAt: rightNow };
-      }
-      return item;
-    });
-    localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedLocal));
-
-    if (isSandboxMode || dbStatus !== "ACTIVE") {
-      setSubmissions(updatedLocal);
-      setSelectedInquiry(prev => prev ? { ...prev, notes: adminNotesText, updatedAt: rightNow } : null);
+    if (isSandboxMode || !getAuthToken()) {
+      const updatedList = submissions.map((item) =>
+        item.id === selectedInquiry.id ? { ...item, notes: adminNotesText, updatedAt: rightNow } : item
+      );
+      setSubmissions(updatedList);
+      localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedList));
+      setSelectedInquiry((prev) => (prev ? { ...prev, notes: adminNotesText, updatedAt: rightNow } : null));
       setLoading(false);
       return;
     }
 
-    // 2. Save in PostgreSQL
     try {
-      await submissionsApi.update(selectedInquiry.id, {
+      const saved = await submissionsApi.update(selectedInquiry.id, {
         notes: adminNotesText,
       });
-      setSelectedInquiry(prev => prev ? { ...prev, notes: adminNotesText, updatedAt: rightNow } : null);
-      console.log("Updated administrative notes in PostgreSQL database.");
-    } catch (err) {
-      console.warn("Backend API save notes failed, preserved locally:", err);
+      const updatedList = submissions.map((item) =>
+        item.id === selectedInquiry.id
+          ? { ...item, notes: saved?.notes ?? adminNotesText, updatedAt: saved?.updatedAt || rightNow }
+          : item
+      );
+      setSubmissions(updatedList);
+      localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedList));
+      setSelectedInquiry((prev) =>
+        prev
+          ? { ...prev, notes: saved?.notes ?? adminNotesText, updatedAt: saved?.updatedAt || rightNow }
+          : null
+      );
+      showBanner("success", "Counselor notes saved to PostgreSQL.");
+    } catch (err: any) {
+      console.error("Backend API save notes failed:", err);
+      if (isAuthFailureError(err)) {
+        handleSessionExpired();
+      } else {
+        showBanner("error", err?.message || "Failed to save notes to PostgreSQL.");
+      }
     } finally {
       setLoading(false);
     }
   };
 
-  const handleDeleteInquiry = async (inquiryId: string) => {
-    if (!window.confirm("Are you sure you want to permanently delete this submission record?")) return;
-    setUpdatingId(inquiryId);
+  const handleDeleteInquiry = (inquiryId: string) => {
+    setPendingConfirm({
+      title: "Delete Inquiry Record",
+      message: "Are you sure you want to permanently delete this student inquiry from PostgreSQL?",
+      confirmLabel: "Delete Inquiry",
+      onConfirm: async () => {
+        setPendingConfirm(null);
+        setUpdatingId(inquiryId);
 
-    // 1. Delete locally
-    const localQueue = JSON.parse(localStorage.getItem("unihelp_local_submissions") || "[]");
-    const updatedLocal = localQueue.filter((item: any) => item.id !== inquiryId);
-    localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedLocal));
+        if (isSandboxMode || !getAuthToken()) {
+          const updatedList = submissions.filter((item) => item.id !== inquiryId);
+          setSubmissions(updatedList);
+          localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedList));
+          if (selectedInquiry?.id === inquiryId) setSelectedInquiry(null);
+          setUpdatingId(null);
+          return;
+        }
 
-    if (isSandboxMode || dbStatus !== "ACTIVE") {
-      setSubmissions(updatedLocal);
-      if (selectedInquiry?.id === inquiryId) {
-        setSelectedInquiry(null);
-      }
-      setUpdatingId(null);
-      return;
-    }
-
-    // 2. Delete on PostgreSQL
-    try {
-      await submissionsApi.delete(inquiryId);
-      if (selectedInquiry?.id === inquiryId) {
-        setSelectedInquiry(null);
-      }
-      console.log("Record removed from PostgreSQL database.");
-    } catch (err) {
-      console.warn("Backend API delete failed, preserved locally:", err);
-    } finally {
-      setUpdatingId(null);
-    }
+        try {
+          await submissionsApi.delete(inquiryId);
+          const updatedList = submissions.filter((item) => item.id !== inquiryId);
+          setSubmissions(updatedList);
+          localStorage.setItem("unihelp_local_submissions", JSON.stringify(updatedList));
+          if (selectedInquiry?.id === inquiryId) {
+            setSelectedInquiry(null);
+          }
+          showBanner("success", "Inquiry permanently deleted from PostgreSQL.");
+        } catch (err: any) {
+          console.error("Backend API delete failed:", err);
+          if (isAuthFailureError(err)) {
+            handleSessionExpired();
+          } else {
+            showBanner("error", err?.message || "Failed to delete inquiry from PostgreSQL.");
+          }
+        } finally {
+          setUpdatingId(null);
+        }
+      },
+    });
   };
 
   // Inspect selection
@@ -839,22 +930,27 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
     setStoryStampCompSize(null);
   };
 
-  // Submit to add a new Success Story (or update an existing one)
+  // Submit to add a new Success Story (or update an existing one) — PostgreSQL authoritative
   const handleAddSuccessStory = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!storyName.trim() || !storyReview.trim()) {
-      alert("Please fill in Student Name and Testimonial Review.");
+      showBanner("error", "Please fill in Student Name and Testimonial Review.");
       return;
     }
 
     if (!storyCountry) {
-      alert("Please select a Travel Country.");
+      showBanner("error", "Please select a Travel Country.");
       return;
     }
 
     if (!storyStream.trim()) {
-      alert("Please enter Selected Program / Stream.");
+      showBanner("error", "Please enter Selected Program / Stream.");
+      return;
+    }
+
+    if (!getAuthToken()) {
+      handleSessionExpired();
       return;
     }
 
@@ -869,64 +965,19 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
       maskedName = `${storyName.charAt(0)}*****`.toUpperCase();
     }
 
-    // Limit base64 document payloads to avoid oversized payloads (max 15MB)
     const picSize = storyPicBase64 ? getBase64Size(storyPicBase64) : 0;
     const stampSize = storyStampBase64 ? getBase64Size(storyStampBase64) : 0;
     if (picSize > 15 * 1024 * 1024 || stampSize > 15 * 1024 * 1024) {
-      alert("Error: One of your uploaded images is too large (exceeds 15MB). Please upload an image under 15MB.");
+      showBanner("error", "One of your uploaded images exceeds 15MB. Please choose a smaller file.");
       return;
     }
 
-    if (editingStoryId) {
-      // Editing Mode
-      const finalPic = storyPicBase64 ? storyPicBase64 : "";
-      const finalStamp = storyStampBase64 ? storyStampBase64 : "";
-
-      const existingStory = activeStories.find(s => s.id === editingStoryId);
-      const updatedStory: SuccessStory = {
-        id: editingStoryId,
-        name: storyName,
-        city: storyCountry,
-        stream: storyStream,
-        review: storyReview.trim(), // Save EXACTLY typed user description
-        rating: storyRating,
-        clientPic: finalPic || existingStory?.clientPic || "",
-        visaStamp: finalStamp || existingStory?.visaStamp || "",
-        maskedName,
-        stampId: existingStory?.stampId || `STAMP-${Math.floor(100 + Math.random() * 900)}`,
-        visaGrantDate: storyVisaGrantDate
-      };
-
-      // 1. Authoritative Backend API Update
-      try {
-        await storiesApi.update(editingStoryId, {
-          name: updatedStory.name,
-          city: updatedStory.city,
-          stream: updatedStory.stream,
-          review: updatedStory.review,
-          rating: updatedStory.rating,
-          clientPic: updatedStory.clientPic,
-          visaStamp: updatedStory.visaStamp,
-          maskedName: updatedStory.maskedName,
-          stampId: updatedStory.stampId,
-          visaGrantDate: updatedStory.visaGrantDate,
-          isPublished: true,
-        });
-      } catch (apiErr) {
-        console.warn("Backend API story update failed/offline:", apiErr);
-      }
-
-      // 2. Local State & Safe Cache
-      const updated = activeStories.map(story => story.id === editingStoryId ? updatedStory : story);
+    const broadcastStories = (updated: SuccessStory[]) => {
       setActiveStories(updated);
       safeSetStoriesStorage(updated);
-
-      // 3. Sync and dispatch state update events instantly/synchronously
       window.dispatchEvent(new Event("storage"));
       window.dispatchEvent(new Event("localStoriesUpdated"));
       window.dispatchEvent(new CustomEvent("storiesChanged", { detail: updated }));
-
-      // 4. Real-time broadcast to all tabs and browser windows
       if (typeof window !== "undefined" && "BroadcastChannel" in window) {
         try {
           const ch = new BroadcastChannel("unihelp_stories_channel");
@@ -934,139 +985,198 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
           ch.close();
         } catch (_e) {}
       }
+    };
 
-      setEditingStoryId(null);
-      alert("Success Story has been successfully saved and updated live for all visitors!");
-    } else {
-      // Create Mode
-      const finalPic = storyPicBase64 ? storyPicBase64 : `https://placehold.co/150x150/1d4ed8/ffffff?text=${encodeURIComponent(storyName.charAt(0).toUpperCase())}`;
-      const finalStamp = storyStampBase64 ? storyStampBase64 : "https://images.unsplash.com/photo-1554118811-1e0d58224f24?w=500&h=400&fit=crop";
+    setLoading(true);
+    try {
+      if (editingStoryId) {
+        const finalPic = storyPicBase64 ? storyPicBase64 : "";
+        const finalStamp = storyStampBase64 ? storyStampBase64 : "";
+        const existingStory = activeStories.find((s) => s.id === editingStoryId);
 
-      const randStamp = Math.floor(100 + Math.random() * 900);
-      const stampId = `${storyCountry.slice(0, 2).toUpperCase()}-STAMP-${randStamp}`;
+        const payload = {
+          name: storyName.trim(),
+          city: storyCountry,
+          stream: storyStream.trim(),
+          review: storyReview.trim(),
+          rating: storyRating,
+          clientPic: finalPic || existingStory?.clientPic || "",
+          visaStamp: finalStamp || existingStory?.visaStamp || "",
+          maskedName,
+          stampId: existingStory?.stampId || `STAMP-${Math.floor(100 + Math.random() * 900)}`,
+          visaGrantDate: storyVisaGrantDate,
+          isPublished: true,
+        };
 
-      const newStory: SuccessStory = {
-        id: "story-" + Date.now(),
-        name: storyName,
-        city: storyCountry,
-        stream: storyStream,
-        review: storyReview.trim(),
-        rating: storyRating,
-        clientPic: finalPic,
-        visaStamp: finalStamp,
-        maskedName,
-        stampId,
-        visaGrantDate: storyVisaGrantDate
-      };
+        // 1. Authoritative PostgreSQL update FIRST
+        const saved = await storiesApi.update(editingStoryId, payload);
 
-      // 1. Authoritative Backend API Creation
-      try {
-        await storiesApi.create({
-          id: newStory.id,
-          name: newStory.name,
-          city: newStory.city,
-          stream: newStory.stream,
-          review: newStory.review,
-          rating: newStory.rating,
-          clientPic: newStory.clientPic,
-          visaStamp: newStory.visaStamp,
-          maskedName: newStory.maskedName,
-          stampId: newStory.stampId,
-          visaGrantDate: newStory.visaGrantDate,
+        const updatedStory: SuccessStory = {
+          id: saved?.legacyId || saved?.id || editingStoryId,
+          name: saved?.name || payload.name,
+          city: saved?.city || payload.city,
+          stream: saved?.stream || payload.stream,
+          review: saved?.review || payload.review,
+          rating: saved?.rating ?? payload.rating,
+          clientPic: saved?.clientPic ?? payload.clientPic,
+          visaStamp: saved?.visaStamp ?? payload.visaStamp,
+          maskedName: saved?.maskedName || payload.maskedName,
+          stampId: saved?.stampId || payload.stampId,
+          visaGrantDate: saved?.visaGrantDate ?? payload.visaGrantDate,
+        };
+
+        const updated = activeStories.map((story) =>
+          story.id === editingStoryId ? updatedStory : story
+        );
+        broadcastStories(updated);
+        setEditingStoryId(null);
+        showBanner("success", `Updated "${updatedStory.name}" in PostgreSQL and synced live!`);
+      } else {
+        const finalPic = storyPicBase64
+          ? storyPicBase64
+          : `https://placehold.co/150x150/1d4ed8/ffffff?text=${encodeURIComponent(storyName.charAt(0).toUpperCase())}`;
+        const finalStamp = storyStampBase64
+          ? storyStampBase64
+          : "https://images.unsplash.com/photo-1554118811-1e0d58224f24?w=500&h=400&fit=crop";
+
+        const randStamp = Math.floor(100 + Math.random() * 900);
+        const stampId = `${storyCountry.slice(0, 2).toUpperCase()}-STAMP-${randStamp}`;
+        const clientId = "story-" + Date.now();
+
+        // 1. Authoritative PostgreSQL creation FIRST
+        const saved = await storiesApi.create({
+          id: clientId,
+          name: storyName.trim(),
+          city: storyCountry,
+          stream: storyStream.trim(),
+          review: storyReview.trim(),
+          rating: storyRating,
+          clientPic: finalPic,
+          visaStamp: finalStamp,
+          maskedName,
+          stampId,
+          visaGrantDate: storyVisaGrantDate,
           isPublished: true,
         });
-      } catch (apiErr) {
-        console.warn("Backend API story creation failed/offline:", apiErr);
+
+        const persistedStory: SuccessStory = {
+          id: saved?.legacyId || saved?.id || clientId,
+          name: saved?.name || storyName.trim(),
+          city: saved?.city || storyCountry,
+          stream: saved?.stream || storyStream.trim(),
+          review: saved?.review || storyReview.trim(),
+          rating: saved?.rating ?? storyRating,
+          clientPic: saved?.clientPic ?? finalPic,
+          visaStamp: saved?.visaStamp ?? finalStamp,
+          maskedName: saved?.maskedName || maskedName,
+          stampId: saved?.stampId || stampId,
+          visaGrantDate: saved?.visaGrantDate ?? storyVisaGrantDate,
+        };
+
+        const updated = [persistedStory, ...activeStories.filter((s) => s.id !== persistedStory.id)];
+        broadcastStories(updated);
+        showBanner("success", `Published "${persistedStory.name}" to PostgreSQL and synced live!`);
       }
 
-      // 2. Local State & Safe Cache
-      const updated = [newStory, ...activeStories];
-      setActiveStories(updated);
-      safeSetStoriesStorage(updated);
-
-      // 3. Sync and dispatch state update events instantly/synchronously
-      window.dispatchEvent(new Event("storage"));
-      window.dispatchEvent(new Event("localStoriesUpdated"));
-      window.dispatchEvent(new CustomEvent("storiesChanged", { detail: updated }));
-
-      // 4. Real-time broadcast to all tabs and browser windows
-      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-        try {
-          const ch = new BroadcastChannel("unihelp_stories_channel");
-          ch.postMessage({ type: "STORIES_UPDATED", stories: updated });
-          ch.close();
-        } catch (_e) {}
+      // Reset fields ONLY after PostgreSQL confirmed persistence
+      setStoryName("");
+      setStoryCountry("");
+      setStoryStream("");
+      setStoryReview("");
+      setStoryRating(5);
+      setStoryPicBase64(null);
+      setStoryStampBase64(null);
+      setStoryPicFileName("");
+      setStoryStampFileName("");
+      setStoryVisaGrantDate("");
+      setStoryPicRawSize(null);
+      setStoryPicCompSize(null);
+      setStoryStampRawSize(null);
+      setStoryStampCompSize(null);
+    } catch (apiErr: any) {
+      console.error("Backend API story save failed:", apiErr);
+      if (isAuthFailureError(apiErr)) {
+        handleSessionExpired();
+      } else {
+        showBanner(
+          "error",
+          `Could not save story to PostgreSQL: ${apiErr?.message || "Server rejected request."}`
+        );
       }
-
-      alert("New Success Story has been successfully published live for all visitors!");
+    } finally {
+      setLoading(false);
     }
-
-    // Reset fields
-    setStoryName("");
-    setStoryCountry("");
-    setStoryStream("");
-    setStoryReview("");
-    setStoryRating(5);
-    setStoryPicBase64(null);
-    setStoryStampBase64(null);
-    setStoryPicFileName("");
-    setStoryStampFileName("");
-    setStoryVisaGrantDate("");
   };
 
-  // Delete an existing success story from the list
-  const handleDeleteSuccessStory = async (storyId: string) => {
-    if (!window.confirm("Are you sure you want to delete this Success Story?")) return;
-    
-    // 1. Authoritative Backend API Deletion
-    try {
-      await storiesApi.delete(storyId);
-    } catch (apiErr) {
-      console.warn("Backend API delete story failed/offline:", apiErr);
-    }
-
-    // 2. Update local state
-    const updated = activeStories.filter(story => story.id !== storyId);
-    setActiveStories(updated);
-    safeSetStoriesStorage(updated);
-
-    // 3. Update frontend and dashboards instantly
-    window.dispatchEvent(new Event("storage"));
-    window.dispatchEvent(new Event("localStoriesUpdated"));
-    window.dispatchEvent(new CustomEvent("storiesChanged", { detail: updated }));
-
-    // 4. Real-time broadcast to all tabs and browser windows
-    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-      try {
-        const ch = new BroadcastChannel("unihelp_stories_channel");
-        ch.postMessage({ type: "STORIES_UPDATED", stories: updated });
-        ch.close();
-      } catch (_e) {}
-    }
+  // Delete an existing success story from PostgreSQL first
+  const handleDeleteSuccessStory = (storyId: string) => {
+    setPendingConfirm({
+      title: "Delete Success Story",
+      message: "Permanently remove this Success Story from PostgreSQL and the live website?",
+      confirmLabel: "Delete Story",
+      onConfirm: async () => {
+        setPendingConfirm(null);
+        if (!getAuthToken()) {
+          handleSessionExpired();
+          return;
+        }
+        try {
+          await storiesApi.delete(storyId);
+          const updated = activeStories.filter((story) => story.id !== storyId);
+          setActiveStories(updated);
+          safeSetStoriesStorage(updated);
+          window.dispatchEvent(new Event("storage"));
+          window.dispatchEvent(new Event("localStoriesUpdated"));
+          window.dispatchEvent(new CustomEvent("storiesChanged", { detail: updated }));
+          if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+            try {
+              const ch = new BroadcastChannel("unihelp_stories_channel");
+              ch.postMessage({ type: "STORIES_UPDATED", stories: updated });
+              ch.close();
+            } catch (_e) {}
+          }
+          showBanner("success", "Success story deleted from PostgreSQL.");
+        } catch (apiErr: any) {
+          console.error("Backend API delete story failed:", apiErr);
+          if (isAuthFailureError(apiErr)) {
+            handleSessionExpired();
+          } else {
+            showBanner(
+              "error",
+              `Could not delete story from PostgreSQL: ${apiErr?.message || "Delete failed."}`
+            );
+          }
+        }
+      },
+    });
   };
 
   // Reset success stories registry to original defaults
   const handleResetSuccessStories = () => {
-    if (window.confirm("Are you sure you want to restore success stories to default entries? Custom entries will be removed.")) {
-      saveStoriesToStorage(DEFAULT_MOCK_STORIES);
-    }
+    setPendingConfirm({
+      title: "Restore Default Stories",
+      message: "Restore default entries and sync them to PostgreSQL?",
+      confirmLabel: "Restore Defaults",
+      onConfirm: async () => {
+        setPendingConfirm(null);
+        await saveStoriesToStorage(DEFAULT_MOCK_STORIES);
+        showBanner("info", "Default stories loaded. Click 'Sync to PostgreSQL' to overwrite server records.");
+      },
+    });
   };
 
   // Manually force-sync all local success stories to backend database via POST /api/stories/sync
   const handleSyncLocalToDatabase = async () => {
-    // 1. Verify admin token exists before initiating sync
     const token = getAuthToken();
     if (!token) {
-      setIsAdminLoggedIn(false);
-      setLoginError("Administrator session token is missing or expired. Please sign in to authenticate with the database.");
-      alert("Administrator authorization token required. Please sign in with your administrator credentials.");
+      handleSessionExpired();
       return;
     }
 
     setLoading(true);
     try {
-      // 2. Call exactly POST /api/stories/sync with Authorization: Bearer <admin_token>
       const syncRes = await storiesApi.sync(activeStories);
+      await fetchLiveStories();
 
       if (typeof window !== "undefined" && "BroadcastChannel" in window) {
         try {
@@ -1077,29 +1187,16 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
       }
 
       const count = typeof syncRes?.count === "number" ? syncRes.count : activeStories.length;
-      alert(`🎉 Successfully synchronized ${count} success stories to live PostgreSQL database!`);
+      showBanner("success", `Synchronized ${count} success stories to live PostgreSQL database.`);
     } catch (err: any) {
       console.error("Sync error:", err);
-      const isAuthError =
-        err.code === "UNAUTHORIZED" ||
-        err.code === "INVALID_TOKEN" ||
-        err.code === "FORBIDDEN" ||
-        err.code === "HTTP_401" ||
-        err.code === "HTTP_403" ||
-        (typeof err.message === "string" && (
-          err.message.toLowerCase().includes("token") ||
-          err.message.toLowerCase().includes("authorization") ||
-          err.message.toLowerCase().includes("unauthorized") ||
-          err.message.toLowerCase().includes("forbidden")
-        ));
-
-      if (isAuthError) {
-        setAuthToken(null);
-        setIsAdminLoggedIn(false);
-        setLoginError("Your administrator session has expired or is unauthorized. Please sign in again.");
-        alert("Session expired or unauthorized. Please log in again as an administrator.");
+      if (isAuthFailureError(err)) {
+        handleSessionExpired();
       } else {
-        alert(`Error syncing stories to live database: ${err.message || "Failed to synchronize stories"}`);
+        showBanner(
+          "error",
+          `Error syncing stories to live database: ${err?.message || "Failed to synchronize stories"}`
+        );
       }
     } finally {
       setLoading(false);
@@ -1353,12 +1450,20 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
                       >
                         <FolderOpen className="h-3 w-3" /> Student Vaults
                       </button>
+                      <a
+                        href="/downloads/unihelp-autofill-extension.zip"
+                        download="unihelp-autofill-extension.zip"
+                        className="px-2.5 py-1.5 text-[10px] uppercase font-bold text-white bg-emerald-700 hover:bg-emerald-600 border border-emerald-600 rounded transition cursor-pointer flex items-center gap-1"
+                        title="Download UniHelp AutoFill AI Chrome Extension (.zip)"
+                      >
+                        <Download className="h-3 w-3" /> Download Extension
+                      </a>
                       <button
                         type="button"
                         onClick={() => onNavigate("/admin/extension-settings")}
                         className="px-2.5 py-1.5 text-[10px] uppercase font-bold text-blue-100 hover:text-white bg-[#1E3A8A] hover:bg-blue-800 border border-blue-700 rounded transition cursor-pointer flex items-center gap-1"
                       >
-                        <KeyRound className="h-3 w-3 text-brand-gold-400" /> Extension API
+                        <Puzzle className="h-3 w-3 text-brand-gold-400" /> Sync Extension
                       </button>
                     </>
                   )}
@@ -1413,6 +1518,55 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
                   Admin Access ({adminCredentials.length})
                 </button>
               </div>
+
+              {/* Global Inline Status Feedback Banner */}
+              {statusBanner && (
+                <div
+                  className={`rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-3 border ${
+                    statusBanner.type === "success"
+                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                      : statusBanner.type === "error"
+                      ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                      : "bg-blue-500/10 border-blue-500/30 text-blue-200"
+                  }`}
+                >
+                  <span className="font-medium leading-relaxed">{statusBanner.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStatusBanner(null)}
+                    className="p-1 rounded hover:bg-white/10 transition cursor-pointer shrink-0"
+                    title="Dismiss notification"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Inline Confirmation Bar */}
+              {pendingConfirm && (
+                <div className="rounded-xl p-4 bg-amber-500/10 border border-amber-500/35 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-left">
+                    <div className="font-bold text-amber-300">{pendingConfirm.title}</div>
+                    <div className="text-slate-200">{pendingConfirm.message}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPendingConfirm(null)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => pendingConfirm.onConfirm()}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                    >
+                      {pendingConfirm.confirmLabel}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {activeTab === "stories" ? (
                 /* Success Stories compilation & registries dashboard layout */
@@ -1952,12 +2106,32 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
                         <Lock className="h-4 w-4 text-brand-gold-400" />
                         Provision Admin Account
                       </h3>
-                      <span className="text-[10px] bg-brand-gold-500/10 text-brand-gold-400 px-2.5 py-0.5 rounded border border-brand-gold-500/20 font-mono">
-                        LOCAL PERSISTENCE
+                      <span className="text-[10px] bg-emerald-500/10 text-emerald-400 px-2.5 py-0.5 rounded border border-emerald-500/20 font-mono">
+                        LIVE POSTGRESQL SYNC
                       </span>
                     </div>
 
+                    {credentialsError && (
+                      <div className="rounded-lg p-3 bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+                        {credentialsError}
+                      </div>
+                    )}
+
                     <form onSubmit={handleAddCredential} className="space-y-4">
+                      {/* Staff Full Name */}
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
+                          Staff Full Name (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={newAdminName}
+                          onChange={(e) => setNewAdminName(e.target.value)}
+                          placeholder="e.g. Maheen Javid"
+                          className="w-full bg-slate-955 border border-slate-800/80 px-3 py-2 text-xs text-white rounded-lg focus:outline-none focus:ring-1 focus:ring-brand-gold-500 placeholder-slate-705"
+                        />
+                      </div>
+
                       {/* Email Address */}
                       <div>
                         <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
@@ -1968,7 +2142,7 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
                           required
                           value={newAdminEmail}
                           onChange={(e) => setNewAdminEmail(e.target.value)}
-                          placeholder="e.g. consultant@unihelp.org"
+                          placeholder="e.g. consultant@unihelpconsultants.com"
                           className="w-full bg-slate-955 border border-slate-800/80 px-3 py-2 text-xs text-white rounded-lg focus:outline-none focus:ring-1 focus:ring-brand-gold-500 placeholder-slate-705"
                         />
                       </div>
@@ -1976,14 +2150,15 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
                       {/* Password / Pin */}
                       <div>
                         <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
-                          Secure Access Password
+                          Secure Access Password (Min 6 Characters)
                         </label>
                         <input
-                          type="text"
+                          type="password"
                           required
+                          minLength={6}
                           value={newAdminPassword}
                           onChange={(e) => setNewAdminPassword(e.target.value)}
-                          placeholder="e.g. pass123"
+                          placeholder="Enter strong password (min 6 chars)"
                           className="w-full bg-slate-955 border border-slate-800/80 px-3 py-2 text-xs text-white rounded-lg focus:outline-none focus:ring-1 focus:ring-brand-gold-500 placeholder-slate-705 font-mono"
                         />
                       </div>
@@ -1998,20 +2173,21 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
                           onChange={(e) => setNewAdminRole(e.target.value)}
                           className="w-full bg-slate-955 border border-slate-800/80 px-3 py-2 text-xs text-white rounded-lg focus:outline-none focus:ring-1 focus:ring-brand-gold-500"
                         >
-                          <option value="Super Admin">Super Admin</option>
-                          <option value="Admissions Coach">Admissions Coach</option>
-                          <option value="Visa Compliance Officer">Visa Compliance Officer</option>
-                          <option value="Branch Operations Director">Branch Operations Director</option>
-                          <option value="Senior Education Advisor">Senior Education Advisor</option>
+                          {ADMIN_ROLE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
 
                       <button
                         type="submit"
-                        className="w-full py-3 bg-brand-gold-500 hover:bg-brand-gold-400 text-slate-950 rounded-xl font-sans font-extrabold text-xs uppercase tracking-wider transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                        disabled={credentialsSaving}
+                        className="w-full py-3 bg-brand-gold-500 hover:bg-brand-gold-400 disabled:opacity-60 text-slate-950 rounded-xl font-sans font-extrabold text-xs uppercase tracking-wider transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
                       >
                         <CheckCircle2 className="h-4 w-4" />
-                        Create Admin Credentials
+                        {credentialsSaving ? "Saving to PostgreSQL..." : "Create Admin Credentials"}
                       </button>
                     </form>
                   </div>
@@ -2020,107 +2196,131 @@ export default function AdminPanel({ isOpen, onClose, isFullPage = false, onNavi
                   <div className="bg-slate-900 border border-slate-800 p-6 rounded-xl space-y-4 max-h-[700px] overflow-y-auto">
                     <h3 className="font-display font-bold text-sm text-white uppercase tracking-wider border-b border-slate-800 pb-3 flex items-center justify-between">
                       <span>Authorized Admissions Staff ({adminCredentials.length})</span>
-                      <span className="text-[10px] text-slate-500 font-mono font-medium">Administrative Authority</span>
+                      <button
+                        type="button"
+                        onClick={loadCredentials}
+                        disabled={credentialsLoading}
+                        className="text-[10px] text-brand-gold-400 hover:text-white font-mono font-medium cursor-pointer flex items-center gap-1"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${credentialsLoading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </button>
                     </h3>
 
                     <div className="space-y-3.5 animate-fadeIn">
-                      {adminCredentials.map((cred) => {
-                        const isPrimary = cred.email.toLowerCase() === "admin@unihelp.com";
-                        return (
-                          <div
-                            key={cred.email}
-                            className="bg-slate-955 border border-slate-800/60 p-4 rounded-xl flex items-center justify-between gap-4 text-xs hover:border-slate-800 transition text-left"
-                          >
-                            <div className="min-w-0 flex-1 space-y-2">
-                              {/* Header row with Email & Role Badge */}
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-bold text-white text-xs truncate">
-                                  {cred.email}
-                                </span>
-                                <span className={`text-[9px] font-bold rounded-full px-2 py-0.5 border ${
-                                  cred.role.includes("Super")
-                                    ? "bg-brand-gold-500/10 border-brand-gold-500/30 text-brand-gold-400"
-                                    : "bg-slate-800 border-slate-700 text-slate-300"
-                                }`}>
-                                  {cred.role}
-                                </span>
-                              </div>
-
-                              {/* Details row for Password and Creation */}
-                              <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400 pt-1 border-t border-slate-900">
-                                <div className="text-left flex items-center gap-1.5 col-span-2 sm:col-span-1">
-                                  <span className="text-slate-500 mr-1 block sm:inline">Password:</span>
-                                  {editingCredEmail === cred.email ? (
-                                    <div className="flex items-center gap-1.5">
-                                      <input
-                                        type="text"
-                                        value={editingCredPassword}
-                                        onChange={(e) => setEditingCredPassword(e.target.value)}
-                                        className="bg-slate-900 border border-slate-700 text-white font-mono text-[10px] px-1.5 py-0.5 rounded w-24 focus:outline-none focus:border-brand-gold-500"
-                                        autoFocus
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() => handleUpdatePassword(cred.email, editingCredPassword)}
-                                        className="text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
-                                        title="Save password"
-                                      >
-                                        <Check className="h-3.5 w-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingCredEmail(null)}
-                                        className="text-rose-400 hover:text-rose-300 transition cursor-pointer"
-                                        title="Cancel"
-                                      >
-                                        <X className="h-3.5 w-3.5" />
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <div className="flex items-center gap-1.5 group">
-                                      <code className="bg-slate-900 px-1.5 py-0.5 rounded font-mono text-emerald-400">
-                                        {cred.password}
-                                      </code>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setEditingCredEmail(cred.email);
-                                          setEditingCredPassword(cred.password || "");
-                                        }}
-                                        className="text-slate-500 hover:text-brand-gold-400 transition cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100"
-                                        title="Change password directly"
-                                      >
-                                        <Edit className="h-3 w-3" />
-                                      </button>
-                                    </div>
+                      {adminCredentials.length === 0 && !credentialsLoading ? (
+                        <div className="text-xs text-slate-400 py-6 text-center">
+                          No staff accounts loaded. Click Refresh or add your first staff account on the left.
+                        </div>
+                      ) : (
+                        adminCredentials.map((cred) => {
+                          const isPrimary = cred.email.toLowerCase() === "admin@unihelp.com";
+                          const credKey = cred.id || cred.email;
+                          return (
+                            <div
+                              key={credKey}
+                              className="bg-slate-955 border border-slate-800/60 p-4 rounded-xl flex items-center justify-between gap-4 text-xs hover:border-slate-800 transition text-left"
+                            >
+                              <div className="min-w-0 flex-1 space-y-2">
+                                {/* Header row with Email & Role Badge */}
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-white text-xs truncate">
+                                    {cred.email}
+                                  </span>
+                                  {cred.name && (
+                                    <span className="text-[10px] text-slate-400">
+                                      ({cred.name})
+                                    </span>
                                   )}
-                                </div>
-                                <div className="text-right">
-                                  <span className="text-slate-500 mr-1 block sm:inline">Added:</span>
-                                  <span className="font-sans font-medium">
-                                    {cred.createdAt ? new Date(cred.createdAt).toLocaleDateString() : "Present"}
+                                  <span className={`text-[9px] font-bold rounded-full px-2 py-0.5 border ${
+                                    cred.role === "SUPER_ADMIN" || cred.role === "ADMIN"
+                                      ? "bg-brand-gold-500/10 border-brand-gold-500/30 text-brand-gold-400"
+                                      : "bg-slate-800 border-slate-700 text-slate-300"
+                                  }`}>
+                                    {formatAdminRoleLabel(cred.role)}
                                   </span>
                                 </div>
-                              </div>
-                            </div>
 
-                            {/* Delete Button */}
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteCredential(cred.email)}
-                              disabled={isPrimary}
-                              className={`p-2 rounded-lg border transition shrink-0 ${
-                                isPrimary
-                                  ? "opacity-35 cursor-not-allowed bg-slate-900 border-slate-800 text-slate-600"
-                                  : "bg-rose-950/20 hover:bg-rose-900 text-rose-450 hover:text-rose-400 border-rose-950 hover:border-rose-900 cursor-pointer"
-                              }`}
-                              title={isPrimary ? "System default credentials cannot be deleted" : "Remove admin login"}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
-                        );
-                      })}
+                                {/* Details row for Password Reset and Creation */}
+                                <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400 pt-1 border-t border-slate-900">
+                                  <div className="text-left flex items-center gap-1.5 col-span-2 sm:col-span-1">
+                                    <span className="text-slate-500 mr-1 block sm:inline">Password:</span>
+                                    {editingCredId === credKey ? (
+                                      <div className="flex items-center gap-1.5">
+                                        <input
+                                          type="password"
+                                          placeholder="Min 6 chars"
+                                          value={editingCredPassword}
+                                          onChange={(e) => setEditingCredPassword(e.target.value)}
+                                          className="bg-slate-900 border border-slate-700 text-white font-mono text-[10px] px-1.5 py-0.5 rounded w-28 focus:outline-none focus:border-brand-gold-500"
+                                          autoFocus
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => handleUpdatePassword(cred, editingCredPassword)}
+                                          className="text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
+                                          title="Save new password"
+                                        >
+                                          <Check className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingCredId(null);
+                                            setEditingCredPassword("");
+                                          }}
+                                          className="text-rose-400 hover:text-rose-300 transition cursor-pointer"
+                                          title="Cancel"
+                                        >
+                                          <X className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center gap-1.5 group">
+                                        <code className="bg-slate-900 px-1.5 py-0.5 rounded font-mono text-emerald-400">
+                                          ••••••••
+                                        </code>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingCredId(credKey);
+                                            setEditingCredPassword("");
+                                          }}
+                                          className="text-slate-400 hover:text-brand-gold-400 transition cursor-pointer"
+                                          title="Reset password"
+                                        >
+                                          <Edit className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="text-right">
+                                    <span className="text-slate-500 mr-1 block sm:inline">Added:</span>
+                                    <span className="font-sans font-medium">
+                                      {cred.createdAt ? new Date(cred.createdAt).toLocaleDateString() : "Present"}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Delete Button */}
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCredential(cred)}
+                                disabled={isPrimary}
+                                className={`p-2 rounded-lg border transition shrink-0 ${
+                                  isPrimary
+                                    ? "opacity-35 cursor-not-allowed bg-slate-900 border-slate-800 text-slate-600"
+                                    : "bg-rose-950/20 hover:bg-rose-900 text-rose-450 hover:text-rose-400 border-rose-950 hover:border-rose-900 cursor-pointer"
+                                }`}
+                                title={isPrimary ? "System default credentials cannot be deleted" : "Remove admin login"}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
 

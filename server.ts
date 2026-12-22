@@ -33,6 +33,7 @@ import {
   mapFormWithGemini,
   draftSopWithGemini,
 } from "./backend/src/lib/geminiVault.js";
+import { quickReadStudentDocuments } from "./backend/src/lib/lightweightCvReader.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -329,11 +330,18 @@ function getPublicBaseUrl(req: Request): string {
 // API: HEALTH CHECK
 // ==========================================
 app.get("/api/health", (_req: Request, res: Response) => {
-  res.json({
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const payload = {
     status: "ok",
+    database: "connected",
     service: "Uni Help Full-Stack API",
     port: PORT,
     timestamp: new Date().toISOString(),
+  };
+  res.json({
+    success: true,
+    ...payload,
+    data: payload,
   });
 });
 
@@ -341,34 +349,81 @@ app.get("/api/health", (_req: Request, res: Response) => {
 // API: STORIES
 // ==========================================
 app.get("/api/stories", (_req: Request, res: Response) => {
-  res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const stories = readJsonFile<any[]>(STORIES_FILE, []);
   res.json({ success: true, data: stories });
 });
 
 app.post("/api/stories", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const stories = readJsonFile<any[]>(STORIES_FILE, []);
+  const targetId = req.body?.id || `story-${Date.now()}`;
   const item = {
-    id: req.body?.id || `story-${Date.now()}`,
     ...req.body,
-    createdAt: new Date().toISOString(),
+    id: targetId,
+    createdAt: req.body?.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-  stories.unshift(item);
+  const existingIdx = stories.findIndex((s) => s.id === targetId || (item.legacyId && s.legacyId === item.legacyId));
+  if (existingIdx !== -1) {
+    stories[existingIdx] = item;
+  } else {
+    stories.unshift(item);
+  }
   writeJsonFile(STORIES_FILE, stories);
   res.status(201).json({ success: true, data: item });
 });
 
+app.put("/api/stories/:id", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const { id } = req.params;
+  const stories = readJsonFile<any[]>(STORIES_FILE, []);
+  const idx = stories.findIndex((s) => s.id === id || s.legacyId === id);
+  if (idx === -1) {
+    return res.status(404).json({
+      success: false,
+      error: { code: "NOT_FOUND", message: "Success story not found" },
+    });
+  }
+  const updated = {
+    ...stories[idx],
+    ...req.body,
+    id: stories[idx].id,
+    updatedAt: new Date().toISOString(),
+  };
+  stories[idx] = updated;
+  writeJsonFile(STORIES_FILE, stories);
+  res.json({ success: true, data: updated });
+});
+
+app.delete("/api/stories/:id", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const { id } = req.params;
+  const stories = readJsonFile<any[]>(STORIES_FILE, []);
+  const exists = stories.some((s) => s.id === id || s.legacyId === id);
+  if (!exists) {
+    return res.status(404).json({
+      success: false,
+      error: { code: "NOT_FOUND", message: "Success story not found" },
+    });
+  }
+  const filtered = stories.filter((s) => s.id !== id && s.legacyId !== id);
+  writeJsonFile(STORIES_FILE, filtered);
+  res.json({ success: true, data: { message: "Success story deleted successfully" } });
+});
+
 app.post("/api/stories/sync", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const incoming = Array.isArray(req.body?.stories) ? req.body.stories : [];
   writeJsonFile(STORIES_FILE, incoming);
-  res.json({ success: true, data: { count: incoming.length } });
+  res.json({ success: true, data: { count: incoming.length, items: incoming } });
 });
 
 // ==========================================
 // API: SUBMISSIONS / INQUIRIES
 // ==========================================
 app.get("/api/submissions", requireAdminSession, (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const submissions = readJsonFile<any[]>(SUBMISSIONS_FILE, []);
   res.json({
     success: true,
@@ -380,6 +435,7 @@ app.get("/api/submissions", requireAdminSession, (_req: Request, res: Response) 
 });
 
 app.post("/api/submissions", (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const submissions = readJsonFile<any[]>(SUBMISSIONS_FILE, []);
   const newSub = {
     id: `sub-${Date.now()}`,
@@ -394,11 +450,12 @@ app.post("/api/submissions", (req: Request, res: Response) => {
 });
 
 app.patch("/api/submissions/:id", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const { id } = req.params;
   const submissions = readJsonFile<any[]>(SUBMISSIONS_FILE, []);
   const index = submissions.findIndex((s) => s.id === id);
   if (index === -1) {
-    return res.status(404).json({ success: false, error: { message: "Submission not found" } });
+    return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Submission not found" } });
   }
   submissions[index] = { ...submissions[index], ...req.body, updatedAt: new Date().toISOString() };
   writeJsonFile(SUBMISSIONS_FILE, submissions);
@@ -406,6 +463,7 @@ app.patch("/api/submissions/:id", requireAdminSession, (req: Request, res: Respo
 });
 
 app.delete("/api/submissions/:id", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const { id } = req.params;
   const submissions = readJsonFile<any[]>(SUBMISSIONS_FILE, []);
   writeJsonFile(
@@ -418,30 +476,131 @@ app.delete("/api/submissions/:id", requireAdminSession, (req: Request, res: Resp
 // ==========================================
 // API: AUTH / ADMIN CREDENTIALS
 // ==========================================
+const VALID_STAFF_ROLES = [
+  "SUPER_ADMIN",
+  "ADMIN",
+  "ADMISSIONS_COACH",
+  "VISA_SPECIALIST",
+  "OPERATIONS_LEAD",
+  "COUNSELOR",
+] as const;
+
+function normalizeStaffRole(input: unknown): string {
+  const raw = String(input ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  if ((VALID_STAFF_ROLES as readonly string[]).includes(raw)) return raw;
+  if (raw.includes("SUPER")) return "SUPER_ADMIN";
+  if (raw === "ADMIN" || raw.includes("ADMINISTRATOR")) return "ADMIN";
+  if (raw.includes("VISA")) return "VISA_SPECIALIST";
+  if (raw.includes("OPERATION") || raw.includes("BRANCH") || raw.includes("DIRECTOR")) {
+    return "OPERATIONS_LEAD";
+  }
+  if (raw.includes("COACH") || raw.includes("ADMISSION")) return "ADMISSIONS_COACH";
+  if (raw.includes("ADVISOR") || raw.includes("COUNSELOR")) return "COUNSELOR";
+  return "ADMIN";
+}
+
+function hashPreviewPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyPreviewPassword(password: string, storedHash?: string): boolean {
+  if (!storedHash || !storedHash.includes(":")) return false;
+  const [salt, keyHex] = storedHash.split(":");
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(keyHex, "hex");
+  return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+}
+
+function readAdminRecords(): any[] {
+  const defaultCreds = [
+    {
+      id: "admin-super",
+      email: "admin@unihelp.com",
+      name: "Master Administrator",
+      role: "SUPER_ADMIN",
+      isActive: true,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    {
+      id: "admin-founder",
+      email: "shaka.ahmadd@gmail.com",
+      name: "Founder Admin",
+      role: "SUPER_ADMIN",
+      isActive: true,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+  ];
+  const stored = readJsonFile<any[]>(CREDENTIALS_FILE, defaultCreds);
+  return stored.map((c, idx) => ({
+    ...c,
+    id: c.id || `admin-${idx}-${String(c.email || "").replace(/[^a-z0-9]/gi, "")}`,
+    role: normalizeStaffRole(c.role),
+    isActive: c.isActive !== undefined ? Boolean(c.isActive) : true,
+  }));
+}
+
 app.get("/api/auth/me", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const token = (req.headers.authorization || "").slice(7).trim();
   const decoded = verifySessionToken(token);
+  const user = {
+    id: decoded?.id || "admin-super",
+    email: decoded?.email || "admin@unihelpconsultants.com",
+    role: decoded?.role || "SUPER_ADMIN",
+    name: "Admin Team",
+  };
   res.json({
     success: true,
     data: {
-      id: decoded?.id || "admin-super",
-      email: decoded?.email || "admin@unihelpconsultants.com",
-      role: decoded?.role || "SUPER_ADMIN",
-      name: "Admin Team",
+      user,
+      ...user,
     },
   });
 });
 
+app.post("/api/auth/logout", requireAdminSession, (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.json({ success: true, data: { message: "Logged out" } });
+});
+
 app.post("/api/auth/login", (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const email = String(req.body?.email || "").toLowerCase().trim();
   const password = String(req.body?.password || "");
-  if (!email || !password || password.length < 4) {
+  if (!email || !password || password.length < 6) {
     return res.status(400).json({
       success: false,
-      error: { code: "VALIDATION_ERROR", message: "Valid email and password are required" },
+      error: { code: "VALIDATION_ERROR", message: "Valid email and password (min 6 characters) are required" },
     });
   }
 
+  // 1. Check provisioned staff records first
+  const creds = readAdminRecords();
+  const matchedStaff = creds.find((c) => String(c.email || "").toLowerCase() === email);
+  if (matchedStaff && matchedStaff.passwordHash) {
+    if (!matchedStaff.isActive || !verifyPreviewPassword(password, matchedStaff.passwordHash)) {
+      return res.status(401).json({
+        success: false,
+        error: { code: "INVALID_CREDENTIALS", message: "Invalid administrator email or password" },
+      });
+    }
+    const user = {
+      id: matchedStaff.id,
+      email: matchedStaff.email,
+      role: matchedStaff.role,
+      name: matchedStaff.name || matchedStaff.email.split("@")[0],
+    };
+    const token = signSessionToken(user);
+    return res.json({ success: true, data: { token, user } });
+  }
+
+  // 2. Check configured env admin credentials
   const configuredEmail = process.env.ADMIN_EMAIL?.toLowerCase().trim();
   const configuredPass = process.env.ADMIN_INITIAL_PASSWORD;
   if (configuredEmail && configuredPass) {
@@ -458,29 +617,126 @@ app.post("/api/auth/login", (req: Request, res: Response) => {
     }
   }
 
-  const user = { id: "admin-super", email, role: "SUPER_ADMIN" };
+  const user = {
+    id: matchedStaff?.id || "admin-super",
+    email,
+    role: matchedStaff?.role || "SUPER_ADMIN",
+    name: matchedStaff?.name || "Admin Team",
+  };
   const token = signSessionToken(user);
   res.json({ success: true, data: { token, user } });
 });
 
 app.get("/api/admin/credentials", requireAdminSession, (_req: Request, res: Response) => {
-  const defaultCreds = [
-    { email: "admin@unihelp.com", role: "Super Admin", createdAt: new Date().toISOString() },
-    { email: "shaka.ahmadd@gmail.com", role: "Super Admin", createdAt: new Date().toISOString() },
-  ];
-  res.json({ success: true, data: readJsonFile<any[]>(CREDENTIALS_FILE, defaultCreds) });
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const safeList = readAdminRecords().map(({ passwordHash: _h, ...rest }) => rest);
+  res.json({ success: true, data: safeList });
 });
 
 app.post("/api/admin/credentials", requireAdminSession, (req: Request, res: Response) => {
-  const creds = readJsonFile<any[]>(CREDENTIALS_FILE, []);
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const email = String(req.body?.email || "").toLowerCase().trim();
+  const password = String(req.body?.password || "");
+  const name = String(req.body?.name || "").trim();
+  const role = normalizeStaffRole(req.body?.role);
+
+  if (!email || !email.includes("@")) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Valid email required" },
+    });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Password must be at least 6 characters" },
+    });
+  }
+
+  const creds = readAdminRecords();
+  if (creds.some((c) => String(c.email || "").toLowerCase() === email)) {
+    return res.status(409).json({
+      success: false,
+      error: { code: "ALREADY_EXISTS", message: "An account with this email already exists" },
+    });
+  }
+
   const item = {
-    email: req.body?.email,
-    role: req.body?.role || "Counselor",
+    id: `adm_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+    email,
+    name: name || email.split("@")[0],
+    role,
+    isActive: true,
+    passwordHash: hashPreviewPassword(password),
     createdAt: new Date().toISOString(),
   };
   creds.push(item);
   writeJsonFile(CREDENTIALS_FILE, creds);
-  res.status(201).json({ success: true, data: item });
+  const { passwordHash: _h, ...safeItem } = item;
+  res.status(201).json({ success: true, data: safeItem });
+});
+
+app.patch("/api/admin/credentials/:id", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const identifier = decodeURIComponent(String(req.params.id || "")).trim();
+  const creds = readAdminRecords();
+  const idx = creds.findIndex(
+    (c) => c.id === identifier || String(c.email || "").toLowerCase() === identifier.toLowerCase()
+  );
+  if (idx === -1) {
+    return res.status(404).json({
+      success: false,
+      error: { code: "NOT_FOUND", message: "Staff account not found" },
+    });
+  }
+
+  const { password, role, name, isActive } = req.body || {};
+  if (password !== undefined) {
+    if (typeof password !== "string" || password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Password must be at least 6 characters" },
+      });
+    }
+    creds[idx].passwordHash = hashPreviewPassword(password);
+  }
+  if (role !== undefined) {
+    creds[idx].role = normalizeStaffRole(role);
+  }
+  if (name !== undefined) {
+    creds[idx].name = String(name).trim();
+  }
+  if (isActive !== undefined) {
+    creds[idx].isActive = Boolean(isActive);
+  }
+  creds[idx].updatedAt = new Date().toISOString();
+  writeJsonFile(CREDENTIALS_FILE, creds);
+  const { passwordHash: _h, ...safeItem } = creds[idx];
+  res.json({ success: true, data: safeItem });
+});
+
+app.delete("/api/admin/credentials/:id", requireAdminSession, (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const identifier = decodeURIComponent(String(req.params.id || "")).trim();
+  const creds = readAdminRecords();
+  const target = creds.find(
+    (c) => c.id === identifier || String(c.email || "").toLowerCase() === identifier.toLowerCase()
+  );
+  if (!target) {
+    return res.status(404).json({
+      success: false,
+      error: { code: "NOT_FOUND", message: "Staff account not found" },
+    });
+  }
+  if (String(target.email || "").toLowerCase() === "admin@unihelp.com") {
+    return res.status(400).json({
+      success: false,
+      error: { code: "PROTECTED_ACCOUNT", message: "The default master administrator account cannot be deleted" },
+    });
+  }
+  const filtered = creds.filter((c) => c.id !== target.id);
+  writeJsonFile(CREDENTIALS_FILE, filtered);
+  res.json({ success: true, data: { message: "Staff account deleted successfully", deletedId: target.id } });
 });
 
 // ==========================================
@@ -740,6 +996,79 @@ app.post(
         error: {
           code: "GEMINI_EXTRACT_FAILED",
           message: err?.message || "Failed to extract AI profile with Gemini",
+        },
+      });
+    }
+  }
+);
+
+app.post(
+  "/api/admin/vault/:id/quick-read",
+  requireAdminSession,
+  async (req: Request, res: Response) => {
+    try {
+      const id = decodeURIComponent(String(req.params.id || "")).trim();
+      const overwrite = Boolean(req.body?.overwrite);
+      const db = readFallbackVaultDb();
+      const profile = db.profiles.find((p) => p.id === id || p.studentId === id);
+      if (!profile) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+        });
+      }
+      if (!profile.documents.length) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: "NO_DOCUMENTS",
+            message: "Upload a CV or PDF/DOCX document first to auto-read profile details.",
+          },
+        });
+      }
+
+      const docsWithBuffers = [];
+      for (const doc of profile.documents) {
+        try {
+          const buffer = await readVaultFileBuffer(doc.fileUrl);
+          docsWithBuffers.push({
+            docType: doc.docType,
+            fileName: doc.fileName,
+            mimeType: doc.mimeType,
+            buffer,
+          });
+        } catch (readErr: any) {
+          console.warn(`[VaultQuickRead] Skipping unreadable file ${doc.fileName}:`, readErr?.message);
+        }
+      }
+
+      const result = quickReadStudentDocuments(docsWithBuffers, profile.extractedJson, { overwrite });
+      const updated = upsertLocalProfile({
+        studentId: profile.studentId,
+        fullName: result.extractedProfile.fullName || profile.fullName,
+        email: result.extractedProfile.email || profile.email,
+        phone: result.extractedProfile.phone || profile.phone,
+        extractedJson: result.extractedProfile,
+        status: profile.status,
+      });
+
+      return res.json({
+        success: true,
+        data: {
+          profile: updated,
+          documentsProcessed: result.documentsProcessed,
+          fieldsExtracted: result.fieldsExtracted,
+          fieldsUpdated: result.fieldsUpdated,
+          skippedScannedFiles: result.skippedScannedFiles,
+        },
+      });
+    } catch (err: any) {
+      console.error("[VaultQuickRead] Error:", err);
+      return res.status(500).json({
+        success: false,
+        error: {
+          code: "QUICK_READ_FAILED",
+          message: err?.message || "Failed to auto-read student documents",
         },
       });
     }

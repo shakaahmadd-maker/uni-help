@@ -221,48 +221,44 @@ export const vaultStore = {
 
     if (getIsDatabaseConfigured()) {
       await ensureVaultTables();
-      try {
-        const existing = await (prisma as any).studentVaultProfile.findFirst({
-          where: { OR: [{ id: cleanStudentId }, { studentId: cleanStudentId }] },
-        });
-        const mergedExtracted = normalizeExtractedJson(
-          {
-            ...(existing?.extractedJson && typeof existing.extractedJson === "object"
-              ? existing.extractedJson
-              : {}),
-            ...(params.extractedJson || {}),
-          },
-          { fullName: cleanName, email: cleanEmail, phone: cleanPhone }
-        );
+      const existing = await (prisma as any).studentVaultProfile.findFirst({
+        where: { OR: [{ id: cleanStudentId }, { studentId: cleanStudentId }] },
+      });
+      const mergedExtracted = normalizeExtractedJson(
+        {
+          ...(existing?.extractedJson && typeof existing.extractedJson === "object"
+            ? existing.extractedJson
+            : {}),
+          ...(params.extractedJson || {}),
+        },
+        { fullName: cleanName, email: cleanEmail, phone: cleanPhone }
+      );
 
-        const row = existing
-          ? await (prisma as any).studentVaultProfile.update({
-              where: { id: existing.id },
-              data: {
-                fullName: cleanName,
-                ...(cleanEmail !== undefined && { email: cleanEmail }),
-                ...(cleanPhone !== undefined && { phone: cleanPhone }),
-                extractedJson: mergedExtracted as any,
-                ...(params.status && { status }),
-              },
-              include: { documents: { orderBy: { uploadedAt: "desc" } } },
-            })
-          : await (prisma as any).studentVaultProfile.create({
-              data: {
-                studentId: cleanStudentId,
-                userId: params.userId || null,
-                fullName: cleanName,
-                email: cleanEmail,
-                phone: cleanPhone,
-                extractedJson: mergedExtracted as any,
-                status,
-              },
-              include: { documents: { orderBy: { uploadedAt: "desc" } } },
-            });
-        return mapPrismaProfile(row);
-      } catch (err) {
-        console.warn("[VaultStore] Prisma upsertProfile fallback:", err);
-      }
+      const row = existing
+        ? await (prisma as any).studentVaultProfile.update({
+            where: { id: existing.id },
+            data: {
+              fullName: cleanName,
+              ...(cleanEmail !== undefined && { email: cleanEmail }),
+              ...(cleanPhone !== undefined && { phone: cleanPhone }),
+              extractedJson: mergedExtracted as any,
+              ...(params.status && { status }),
+            },
+            include: { documents: { orderBy: { uploadedAt: "desc" } } },
+          })
+        : await (prisma as any).studentVaultProfile.create({
+            data: {
+              studentId: cleanStudentId,
+              userId: params.userId || null,
+              fullName: cleanName,
+              email: cleanEmail,
+              phone: cleanPhone,
+              extractedJson: mergedExtracted as any,
+              status,
+            },
+            include: { documents: { orderBy: { uploadedAt: "desc" } } },
+          });
+      return mapPrismaProfile(row);
     }
 
     const db = readFallbackVaultDb();
@@ -325,35 +321,31 @@ export const vaultStore = {
   }): Promise<VaultDocRecord> {
     if (getIsDatabaseConfigured()) {
       await ensureVaultTables();
-      try {
-        const doc = await (prisma as any).studentVaultDoc.create({
-          data: {
-            profileId: params.profileId,
-            docType: params.docType,
-            fileName: params.fileName,
-            mimeType: params.mimeType,
-            fileUrl: params.fileUrl,
-            uploadedBy: params.uploadedBy,
-          },
-        });
-        await (prisma as any).studentVaultProfile.update({
-          where: { id: params.profileId },
-          data: { updatedAt: new Date() },
-        });
-        return {
-          id: doc.id,
-          profileId: doc.profileId,
-          docType: doc.docType,
-          fileName: doc.fileName,
-          mimeType: doc.mimeType,
-          fileUrl: doc.fileUrl,
-          uploadedBy: doc.uploadedBy,
-          uploadedAt:
-            doc.uploadedAt instanceof Date ? doc.uploadedAt.toISOString() : String(doc.uploadedAt),
-        };
-      } catch (err) {
-        console.warn("[VaultStore] Prisma addDocument fallback:", err);
-      }
+      const doc = await (prisma as any).studentVaultDoc.create({
+        data: {
+          profileId: params.profileId,
+          docType: params.docType,
+          fileName: params.fileName,
+          mimeType: params.mimeType,
+          fileUrl: params.fileUrl,
+          uploadedBy: params.uploadedBy,
+        },
+      });
+      await (prisma as any).studentVaultProfile.update({
+        where: { id: params.profileId },
+        data: { updatedAt: new Date() },
+      });
+      return {
+        id: doc.id,
+        profileId: doc.profileId,
+        docType: doc.docType,
+        fileName: doc.fileName,
+        mimeType: doc.mimeType,
+        fileUrl: doc.fileUrl,
+        uploadedBy: doc.uploadedBy,
+        uploadedAt:
+          doc.uploadedAt instanceof Date ? doc.uploadedAt.toISOString() : String(doc.uploadedAt),
+      };
     }
 
     const db = readFallbackVaultDb();
@@ -419,13 +411,9 @@ export const vaultStore = {
 
     if (getIsDatabaseConfigured()) {
       await ensureVaultTables();
-      try {
-        await (prisma as any).studentVaultDoc.delete({ where: { id: existing.id } });
-        deleteVaultFileFromDisk(existing.fileUrl);
-        return existing;
-      } catch (err) {
-        console.warn("[VaultStore] Prisma deleteDocument fallback:", err);
-      }
+      await (prisma as any).studentVaultDoc.delete({ where: { id: existing.id } });
+      deleteVaultFileFromDisk(existing.fileUrl);
+      return existing;
     }
 
     const db = readFallbackVaultDb();
@@ -487,35 +475,31 @@ export const vaultStore = {
 
     if (getIsDatabaseConfigured()) {
       await ensureVaultTables();
-      try {
-        const created = await (prisma as any).extensionApiToken.create({
-          data: { label, tokenHash, counselorName, isActive: true },
-          select: {
-            id: true,
-            label: true,
-            counselorName: true,
-            createdAt: true,
-            lastUsedAt: true,
-            isActive: true,
-          },
-        });
-        return {
-          token: rawToken,
-          record: {
-            id: created.id,
-            label: created.label,
-            counselorName: created.counselorName,
-            createdAt:
-              created.createdAt instanceof Date
-                ? created.createdAt.toISOString()
-                : String(created.createdAt),
-            lastUsedAt: null,
-            isActive: true,
-          },
-        };
-      } catch (err) {
-        console.warn("[VaultStore] Prisma createExtensionToken fallback:", err);
-      }
+      const created = await (prisma as any).extensionApiToken.create({
+        data: { label, tokenHash, counselorName, isActive: true },
+        select: {
+          id: true,
+          label: true,
+          counselorName: true,
+          createdAt: true,
+          lastUsedAt: true,
+          isActive: true,
+        },
+      });
+      return {
+        token: rawToken,
+        record: {
+          id: created.id,
+          label: created.label,
+          counselorName: created.counselorName,
+          createdAt:
+            created.createdAt instanceof Date
+              ? created.createdAt.toISOString()
+              : String(created.createdAt),
+          lastUsedAt: null,
+          isActive: true,
+        },
+      };
     }
 
     const db = readFallbackVaultDb();
@@ -585,15 +569,11 @@ export const vaultStore = {
 
     if (getIsDatabaseConfigured()) {
       await ensureVaultTables();
-      try {
-        const updated = await (prisma as any).extensionApiToken.updateMany({
-          where: { id: cleanId },
-          data: { isActive: false },
-        });
-        return updated.count > 0;
-      } catch (err) {
-        console.warn("[VaultStore] Prisma revokeExtensionToken fallback:", err);
-      }
+      const updated = await (prisma as any).extensionApiToken.updateMany({
+        where: { id: cleanId },
+        data: { isActive: false },
+      });
+      return updated.count > 0;
     }
 
     const db = readFallbackVaultDb();

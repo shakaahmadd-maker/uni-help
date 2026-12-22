@@ -48,7 +48,7 @@ const EXTENSION_ENDPOINTS = [
   {
     method: "GET",
     path: "/api/extension/students/:id",
-    purpose: "Returns the verified 24-field extracted profile JSON and uploaded document list.",
+    purpose: "Returns the verified comprehensive Europass/admissions extracted profile JSON and uploaded document list.",
   },
   {
     method: "GET",
@@ -689,26 +689,47 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
                 </div>
               </div>
             ) : (
-              <div className="bg-slate-50 border border-dashed border-slate-300 rounded-lg p-6 text-center space-y-2">
-                <FileArchive className="h-7 w-7 text-slate-400 mx-auto" />
-                <p className="text-sm font-semibold text-slate-800">
-                  No extension `.zip` release uploaded yet
-                </p>
-                <p className="text-xs text-slate-600 max-w-md mx-auto">
-                  Zip the <code className="font-mono text-slate-800">chrome-extension/</code> folder and publish v1.0.0 using the uploader on the right so counselors can install and receive automatic update alerts.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShowInstallGuide((prev) => !prev)}
-                  className="mt-1 px-3 py-1.5 bg-white border border-slate-300 hover:border-[#1E3A8A] text-slate-700 text-xs font-semibold rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <span>View 3-Step Chrome Install Guide</span>
-                  {showInstallGuide ? (
-                    <ChevronUp className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  )}
-                </button>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-5 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="h-10 w-10 rounded-lg bg-[#1E3A8A] text-[#EAB308] flex items-center justify-center shrink-0">
+                    <FileArchive className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-sm font-bold text-slate-900">
+                        Built-In Counselor Extension Ready
+                      </p>
+                      <span className="inline-block bg-[#1E3A8A] text-white font-mono text-[11px] font-bold px-2 py-0.5 rounded">
+                        v1.0.0
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Download the ready-to-install Chrome extension package right now, unzip it, load it in Chrome, and connect it using the API Base URL &amp; Bearer token below. Admins can also publish newer custom <code className="font-mono">.zip</code> updates on the right.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <a
+                    href="/downloads/unihelp-autofill-extension.zip"
+                    download="unihelp-autofill-extension.zip"
+                    className="px-5 py-2.5 bg-[#EAB308] hover:bg-amber-400 text-slate-950 text-sm font-bold rounded-lg transition inline-flex items-center gap-2"
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>Download Extension (.zip) — v1.0.0</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setShowInstallGuide((prev) => !prev)}
+                    className="px-3.5 py-2.5 bg-white border border-slate-300 hover:border-[#1E3A8A] text-slate-700 text-xs font-semibold rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>3-Step Install Instructions</span>
+                    {showInstallGuide ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
             )}
 

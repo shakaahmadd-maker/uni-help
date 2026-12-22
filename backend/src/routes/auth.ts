@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { prisma, getIsDatabaseConfigured } from "../db.js";
 import { Role } from "@prisma/client";
@@ -7,6 +8,18 @@ import { generateToken, requireAuth } from "../middleware/auth.js";
 
 const router = Router();
 
+router.use((_req: Request, res: Response, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  next();
+});
+
+function timingSafeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 // POST /api/auth/login
 router.post("/login", validateBody(loginSchema), async (req: Request, res: Response) => {
   try {
@@ -14,7 +27,7 @@ router.post("/login", validateBody(loginSchema), async (req: Request, res: Respo
     const emailLower = email.toLowerCase().trim();
     const isDb = getIsDatabaseConfigured();
 
-    // 1. Direct check against Dokploy environment variables
+    // 1. Direct check against Dokploy environment variables (constant-time compare)
     const envAdminEmail = process.env.ADMIN_EMAIL?.toLowerCase().trim();
     const envAdminPassword = process.env.ADMIN_INITIAL_PASSWORD;
 
@@ -22,11 +35,11 @@ router.post("/login", validateBody(loginSchema), async (req: Request, res: Respo
       Boolean(envAdminEmail) &&
       Boolean(envAdminPassword) &&
       emailLower === envAdminEmail &&
-      password === envAdminPassword;
+      timingSafeEquals(password, envAdminPassword as string);
 
     if (matchesEnvAdmin) {
       const passwordHash = await bcrypt.hash(password, 12);
-      const targetRole: Role = (Role as any).ADMIN ?? (Role as any).SUPER_ADMIN;
+      const targetRole: Role = (Role as any).SUPER_ADMIN ?? (Role as any).ADMIN;
       let dbUser: any = null;
 
       if (isDb) {
@@ -35,7 +48,9 @@ router.post("/login", validateBody(loginSchema), async (req: Request, res: Respo
             await prisma.$executeRawUnsafe(`ALTER TYPE "Role" ADD VALUE IF NOT EXISTS 'ADMIN'`);
           } catch (_e) {}
           try {
-            await prisma.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "isVerified" BOOLEAN NOT NULL DEFAULT true`);
+            await prisma.$executeRawUnsafe(
+              `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "isVerified" BOOLEAN NOT NULL DEFAULT true`
+            );
           } catch (_e) {}
 
           dbUser = await prisma.user.upsert({
@@ -64,7 +79,7 @@ router.post("/login", validateBody(loginSchema), async (req: Request, res: Respo
       const userPayload = {
         id: dbUser?.id || "admin-env",
         email: emailLower,
-        role: targetRole,
+        role: (dbUser?.role as Role) || targetRole,
         name: dbUser?.name || "Administrator",
       };
 
@@ -78,7 +93,7 @@ router.post("/login", validateBody(loginSchema), async (req: Request, res: Respo
       });
     }
 
-    // 2. Database lookup
+    // 2. Database lookup (supports all admin & counseling staff accounts created in Admin Access)
     let user: any = null;
     if (isDb) {
       try {
@@ -118,24 +133,6 @@ router.post("/login", validateBody(loginSchema), async (req: Request, res: Respo
       }
     }
 
-    // 3. Fallback for offline / sandbox mode when DB is not yet running
-    if (!isDb && (emailLower === "admin@unihelp.com" || emailLower === "shaka.ahmadd@gmail.com")) {
-      const userPayload = {
-        id: "admin-fallback",
-        email: emailLower,
-        role: Role.SUPER_ADMIN,
-        name: "Administrator",
-      };
-      const token = generateToken(userPayload);
-      return res.json({
-        success: true,
-        data: {
-          token,
-          user: userPayload,
-        },
-      });
-    }
-
     return res.status(401).json({
       success: false,
       error: { code: "INVALID_CREDENTIALS", message: "Invalid email or password" },
@@ -160,7 +157,7 @@ router.get("/me", requireAuth, async (req: Request, res: Response) => {
 });
 
 // POST /api/auth/logout
-router.post("/logout", requireAuth, async (req: Request, res: Response) => {
+router.post("/logout", requireAuth, async (_req: Request, res: Response) => {
   return res.json({
     success: true,
     data: { message: "Successfully logged out" },

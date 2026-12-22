@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import multer from "multer";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth.js";
-import { requireAdmin } from "../middleware/admin.js";
+import { requireAdmin, requireSuperOrAdmin } from "../middleware/admin.js";
 import {
   vaultStore,
   MAX_EXTENSION_ZIP_BYTES,
@@ -17,6 +17,7 @@ import {
   sanitizeContentDispositionName,
 } from "../lib/vaultStorage.js";
 import { extractStudentProfileWithGemini } from "../lib/geminiVault.js";
+import { quickReadStudentDocuments } from "../lib/lightweightCvReader.js";
 
 const createProfileSchema = z.object({
   studentId: z.string().min(1).max(120),
@@ -57,6 +58,10 @@ const createTokenSchema = z.object({
 // Mounted at /api/admin/vault
 // ==========================================
 export const adminVaultRouter = Router();
+adminVaultRouter.use((_req: Request, res: Response, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  next();
+});
 adminVaultRouter.use(requireAuth, requireAdmin);
 
 // GET /api/admin/vault - List all student vault profiles
@@ -396,11 +401,96 @@ adminVaultRouter.post("/:id/extract", async (req: Request, res: Response) => {
   }
 });
 
+// POST /api/admin/vault/:id/quick-read - Instant lightweight automatic CV & document reader (no external API needed)
+adminVaultRouter.post("/:id/quick-read", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const overwrite = Boolean(req.body?.overwrite);
+    const profile = await vaultStore.findProfile(id);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+
+    if (!profile.documents || profile.documents.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "NO_DOCUMENTS",
+          message: "Upload a CV or PDF/DOCX document first to auto-read profile details.",
+        },
+      });
+    }
+
+    const docsWithBuffers = [];
+    for (const doc of profile.documents) {
+      try {
+        const buffer = await readVaultFileBuffer(doc.fileUrl);
+        docsWithBuffers.push({
+          docType: doc.docType,
+          fileName: doc.fileName,
+          mimeType: doc.mimeType,
+          buffer,
+        });
+      } catch (readErr: any) {
+        console.warn(`[AdminVault] Quick-read skipping unreadable file ${doc.fileName}:`, readErr?.message);
+      }
+    }
+
+    if (docsWithBuffers.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "UNREADABLE_DOCUMENTS",
+          message: "None of the stored documents could be read from storage.",
+        },
+      });
+    }
+
+    const result = quickReadStudentDocuments(docsWithBuffers, profile.extractedJson, { overwrite });
+
+    const updated = await vaultStore.upsertProfile({
+      studentId: profile.studentId,
+      fullName: result.extractedProfile.fullName || profile.fullName,
+      email: result.extractedProfile.email || profile.email,
+      phone: result.extractedProfile.phone || profile.phone,
+      extractedJson: result.extractedProfile,
+      status: profile.status,
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        profile: updated,
+        documentsProcessed: result.documentsProcessed,
+        fieldsExtracted: result.fieldsExtracted,
+        fieldsUpdated: result.fieldsUpdated,
+        skippedScannedFiles: result.skippedScannedFiles,
+      },
+    });
+  } catch (err: any) {
+    console.error("[AdminVault] Quick-read failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: {
+        code: "QUICK_READ_FAILED",
+        message: err?.message || "Failed to auto-read student documents",
+      },
+    });
+  }
+});
+
 // ==========================================
 // 2. EXTENSION API TOKEN MANAGEMENT ROUTER
 // Mounted at /api/admin/extension-tokens
 // ==========================================
 export const extensionTokensRouter = Router();
+extensionTokensRouter.use((_req: Request, res: Response, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  next();
+});
 extensionTokensRouter.use(requireAuth, requireAdmin);
 
 extensionTokensRouter.get("/", async (_req: Request, res: Response) => {
@@ -684,6 +774,10 @@ const releaseUpload = multer({
 });
 
 export const extensionReleasesAdminRouter = Router();
+extensionReleasesAdminRouter.use((_req: Request, res: Response, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  next();
+});
 
 // GET /api/admin/extension/releases (Admin/Counselor auth required)
 extensionReleasesAdminRouter.get("/", requireAuth, async (_req: Request, res: Response) => {
@@ -716,7 +810,7 @@ extensionReleasesAdminRouter.get("/", requireAuth, async (_req: Request, res: Re
 extensionReleasesAdminRouter.post(
   "/",
   requireAuth,
-  requireAdmin,
+  requireSuperOrAdmin,
   (req: Request, res: Response, next) => {
     releaseUpload.single("file")(req, res, (err: any) => {
       if (err) {
@@ -828,14 +922,14 @@ const handleSetLatestRelease = async (req: Request, res: Response) => {
   }
 };
 
-extensionReleasesAdminRouter.patch("/:id/set-latest", requireAuth, requireAdmin, handleSetLatestRelease);
-extensionReleasesAdminRouter.post("/:id/set-latest", requireAuth, requireAdmin, handleSetLatestRelease);
+extensionReleasesAdminRouter.patch("/:id/set-latest", requireAuth, requireSuperOrAdmin, handleSetLatestRelease);
+extensionReleasesAdminRouter.post("/:id/set-latest", requireAuth, requireSuperOrAdmin, handleSetLatestRelease);
 
 // DELETE /api/admin/extension/releases/:id (Admin auth required)
 extensionReleasesAdminRouter.delete(
   "/:id",
   requireAuth,
-  requireAdmin,
+  requireSuperOrAdmin,
   async (req: Request, res: Response) => {
     try {
       const id = String(req.params.id || "").trim();

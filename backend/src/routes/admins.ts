@@ -1,18 +1,64 @@
 import { Router, Request, Response } from "express";
 import bcrypt from "bcryptjs";
-import { prisma } from "../db.js";
-import { validateBody, registerAdminSchema } from "../middleware/validation.js";
+import { prisma, getIsDatabaseConfigured } from "../db.js";
+import {
+  validateBody,
+  registerAdminSchema,
+  updateAdminSchema,
+  VALID_ADMIN_ROLES,
+} from "../middleware/validation.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { Role } from "@prisma/client";
 
 const router = Router();
 
-// Super Admins and Admins can manage credentials
+let roleEnumSynced = false;
+
+async function ensureRoleEnumAndColumns(): Promise<void> {
+  if (roleEnumSynced || !getIsDatabaseConfigured()) return;
+  try {
+    for (const roleName of VALID_ADMIN_ROLES) {
+      try {
+        await prisma.$executeRawUnsafe(
+          `ALTER TYPE "Role" ADD VALUE IF NOT EXISTS '${roleName}'`
+        );
+      } catch (_e) {}
+    }
+    try {
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "isVerified" BOOLEAN NOT NULL DEFAULT true`
+      );
+    } catch (_e) {}
+    roleEnumSynced = true;
+  } catch (err) {
+    console.warn("[Admins API] Enum/column check note:", err);
+  }
+}
+
+// Disable caching on all admin credential routes
+router.use((_req: Request, res: Response, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  next();
+});
+
+// Super Admins and Admins can manage staff credentials
 router.use(requireAuth, requireRole([Role.SUPER_ADMIN, Role.ADMIN]));
 
 // GET /api/admin/credentials
-router.get("/", async (req: Request, res: Response) => {
+router.get("/", async (_req: Request, res: Response) => {
   try {
+    if (!getIsDatabaseConfigured()) {
+      return res.status(503).json({
+        success: false,
+        error: {
+          code: "DB_UNCONFIGURED",
+          message: "PostgreSQL database is not configured. Check DATABASE_URL.",
+        },
+      });
+    }
+
+    await ensureRoleEnumAndColumns();
+
     const admins = await prisma.user.findMany({
       select: {
         id: true,
@@ -30,11 +76,14 @@ router.get("/", async (req: Request, res: Response) => {
       success: true,
       data: admins,
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Error retrieving admin accounts:", error);
     return res.status(500).json({
       success: false,
-      error: { code: "FETCH_FAILED", message: "Failed to retrieve admin accounts" },
+      error: {
+        code: "FETCH_FAILED",
+        message: error?.message || "Failed to retrieve admin accounts",
+      },
     });
   }
 });
@@ -42,6 +91,18 @@ router.get("/", async (req: Request, res: Response) => {
 // POST /api/admin/credentials
 router.post("/", validateBody(registerAdminSchema), async (req: Request, res: Response) => {
   try {
+    if (!getIsDatabaseConfigured()) {
+      return res.status(503).json({
+        success: false,
+        error: {
+          code: "DB_UNCONFIGURED",
+          message: "PostgreSQL database is not configured. Check DATABASE_URL.",
+        },
+      });
+    }
+
+    await ensureRoleEnumAndColumns();
+
     const { email, password, name, role } = req.body;
     const emailLower = email.toLowerCase().trim();
 
@@ -56,15 +117,16 @@ router.post("/", validateBody(registerAdminSchema), async (req: Request, res: Re
       });
     }
 
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(password, 12);
 
     const user = await prisma.user.create({
       data: {
         email: emailLower,
         passwordHash,
-        name: name || "",
+        name: name?.trim() || emailLower.split("@")[0],
         role: role as Role,
         isActive: true,
+        isVerified: true,
       },
       select: {
         id: true,
@@ -80,23 +142,40 @@ router.post("/", validateBody(registerAdminSchema), async (req: Request, res: Re
       success: true,
       data: user,
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Error provisioning admin account:", error);
     return res.status(500).json({
       success: false,
-      error: { code: "CREATE_FAILED", message: "Failed to provision staff account" },
+      error: {
+        code: "CREATE_FAILED",
+        message: error?.message || "Failed to provision staff account",
+      },
     });
   }
 });
 
-// PATCH /api/admin/credentials/:id
-router.patch("/:id", async (req: Request, res: Response) => {
+// PATCH /api/admin/credentials/:id (supports lookup by user UUID or email)
+router.patch("/:id", validateBody(updateAdminSchema), async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
+    if (!getIsDatabaseConfigured()) {
+      return res.status(503).json({
+        success: false,
+        error: {
+          code: "DB_UNCONFIGURED",
+          message: "PostgreSQL database is not configured. Check DATABASE_URL.",
+        },
+      });
+    }
+
+    await ensureRoleEnumAndColumns();
+
+    const rawIdentifier = decodeURIComponent(String(req.params.id || "")).trim();
     const { password, role, name, isActive } = req.body;
 
-    const existing = await prisma.user.findUnique({
-      where: { id },
+    const existing = await prisma.user.findFirst({
+      where: {
+        OR: [{ id: rawIdentifier }, { email: rawIdentifier.toLowerCase() }],
+      },
     });
 
     if (!existing) {
@@ -106,22 +185,29 @@ router.patch("/:id", async (req: Request, res: Response) => {
       });
     }
 
-    const data: any = {};
+    const data: Record<string, any> = {};
     if (password && typeof password === "string" && password.length >= 6) {
-      data.passwordHash = await bcrypt.hash(password, 10);
+      data.passwordHash = await bcrypt.hash(password, 12);
     }
-    if (role && Object.values(Role).includes(role)) {
+    if (role) {
       data.role = role as Role;
     }
     if (name !== undefined) {
-      data.name = name;
+      data.name = String(name).trim();
     }
     if (isActive !== undefined) {
       data.isActive = Boolean(isActive);
     }
 
+    if (Object.keys(data).length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "No valid fields provided to update" },
+      });
+    }
+
     const updated = await prisma.user.update({
-      where: { id },
+      where: { id: existing.id },
       data,
       select: {
         id: true,
@@ -137,29 +223,37 @@ router.patch("/:id", async (req: Request, res: Response) => {
       success: true,
       data: updated,
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Error updating admin account:", error);
     return res.status(500).json({
       success: false,
-      error: { code: "UPDATE_FAILED", message: "Failed to update staff account" },
+      error: {
+        code: "UPDATE_FAILED",
+        message: error?.message || "Failed to update staff account",
+      },
     });
   }
 });
 
-// DELETE /api/admin/credentials/:id
+// DELETE /api/admin/credentials/:id (supports lookup by user UUID or email)
 router.delete("/:id", async (req: Request, res: Response) => {
   try {
-    const { id } = req.params;
-
-    if (req.user?.id === id) {
-      return res.status(400).json({
+    if (!getIsDatabaseConfigured()) {
+      return res.status(503).json({
         success: false,
-        error: { code: "SELF_DELETION", message: "You cannot delete your own active administrator account" },
+        error: {
+          code: "DB_UNCONFIGURED",
+          message: "PostgreSQL database is not configured. Check DATABASE_URL.",
+        },
       });
     }
 
-    const existing = await prisma.user.findUnique({
-      where: { id },
+    const rawIdentifier = decodeURIComponent(String(req.params.id || "")).trim();
+
+    const existing = await prisma.user.findFirst({
+      where: {
+        OR: [{ id: rawIdentifier }, { email: rawIdentifier.toLowerCase() }],
+      },
     });
 
     if (!existing) {
@@ -169,19 +263,45 @@ router.delete("/:id", async (req: Request, res: Response) => {
       });
     }
 
+    if (
+      req.user?.id === existing.id ||
+      req.user?.email?.toLowerCase() === existing.email.toLowerCase()
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "SELF_DELETION",
+          message: "You cannot delete your own active administrator account",
+        },
+      });
+    }
+
+    if (existing.email.toLowerCase() === "admin@unihelp.com") {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "PROTECTED_ACCOUNT",
+          message: "The default master administrator account cannot be deleted",
+        },
+      });
+    }
+
     await prisma.user.delete({
-      where: { id },
+      where: { id: existing.id },
     });
 
     return res.json({
       success: true,
-      data: { message: "Staff account deleted successfully" },
+      data: { message: "Staff account deleted successfully", deletedId: existing.id },
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Error deleting admin account:", error);
     return res.status(500).json({
       success: false,
-      error: { code: "DELETE_FAILED", message: "Failed to delete staff account" },
+      error: {
+        code: "DELETE_FAILED",
+        message: error?.message || "Failed to delete staff account",
+      },
     });
   }
 });

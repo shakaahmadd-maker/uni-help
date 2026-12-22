@@ -168,54 +168,47 @@ export default function ContactSection({
     };
 
     try {
-      // 1. Save in local backup queue to support offline/sandbox admin editing
+      const saved = await submissionsApi.create({
+        name: payload.name,
+        email: payload.email,
+        phone: payload.phone,
+        city: payload.city,
+        service: payload.service,
+        message: payload.message,
+        status: "NEW",
+      });
+
       const localQueue = JSON.parse(localStorage.getItem("unihelp_local_submissions") || "[]");
-      const localItem = {
+      localQueue.unshift({
         ...payload,
-        id: submissionId,
-        createdAt: rightNow,
-        updatedAt: rightNow,
+        id: saved?.id || submissionId,
+        createdAt: saved?.createdAt || rightNow,
+        updatedAt: saved?.updatedAt || rightNow,
         notes: "",
-        source: "local"
-      };
-      localQueue.unshift(localItem);
+        source: "database",
+      });
       localStorage.setItem("unihelp_local_submissions", JSON.stringify(localQueue));
 
-      // 2. Direct attempt to write into PostgreSQL backend API
-      try {
-        await submissionsApi.create({
-          name: payload.name,
-          email: payload.email,
-          phone: payload.phone,
-          city: payload.city,
-          service: payload.service,
-          message: payload.message,
-          status: "NEW",
-        });
-        console.log("Successfully recorded application directly inside PostgreSQL database.");
-      } catch (saveError) {
-        console.warn("Backend API offline or loading. Utilizing secure local backup queue.", saveError);
-      }
-    } finally {
-      setIsSubmitting(false);
       setIsSubmitSuccess(true);
-      
-      try {
-        window.alert("Your counsel request was successfully submitted!");
-      } catch (err) {
-        console.log("Iframe alert blocked, showing elegant custom visual overlay card instead.");
-      }
-      
-      // Reset form variables
       setFormData({
         name: "",
         email: "",
         phone: "",
         city: "",
         service: "",
-        message: ""
+        message: "",
       });
       clearPrefills();
+    } catch (saveError: any) {
+      console.error("Inquiry submission failed to reach server:", saveError);
+      setErrors((prev) => ({
+        ...prev,
+        submit:
+          saveError?.message ||
+          "Could not submit your request right now. Please try again in a moment.",
+      }));
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -423,6 +416,13 @@ export default function ContactSection({
                   placeholder="Tell us about your target study destination, scores, or scholarship timeline..."
                 />
               </div>
+
+              {errors.submit && (
+                <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-100 text-xs flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-rose-300 shrink-0" />
+                  <span>{errors.submit}</span>
+                </div>
+              )}
 
               {/* Form submit actions */}
               <button

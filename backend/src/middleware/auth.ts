@@ -20,6 +20,15 @@ declare global {
 
 const JWT_SECRET = process.env.JWT_SECRET || "uni-help-fallback-secret-key-change-in-prod";
 
+const STAFF_ROLES: string[] = [
+  "SUPER_ADMIN",
+  "ADMIN",
+  "ADMISSIONS_COACH",
+  "VISA_SPECIALIST",
+  "OPERATIONS_LEAD",
+  "COUNSELOR",
+];
+
 export function generateToken(user: AuthenticatedUser): string {
   return jwt.sign(
     {
@@ -43,25 +52,22 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       });
     }
 
-    const token = authHeader.split(" ")[1];
-    let decoded: AuthenticatedUser;
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        error: { code: "UNAUTHORIZED", message: "Authorization token required" },
+      });
+    }
 
+    let decoded: AuthenticatedUser;
     try {
       decoded = jwt.verify(token, JWT_SECRET) as AuthenticatedUser;
     } catch (_jwtErr) {
-      if (token === "unihelp_jwt_valid_session_token") {
-        decoded = {
-          id: "admin-super",
-          email: "admin@unihelp.com",
-          role: Role.SUPER_ADMIN,
-          name: "Administrator",
-        };
-      } else {
-        return res.status(401).json({
-          success: false,
-          error: { code: "INVALID_TOKEN", message: "Invalid or expired authorization token" },
-        });
-      }
+      return res.status(401).json({
+        success: false,
+        error: { code: "INVALID_TOKEN", message: "Invalid or expired authorization token" },
+      });
     }
 
     const isDb = getIsDatabaseConfigured();
@@ -100,13 +106,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
     // Token signature is cryptographically verified by server JWT_SECRET
     const roleStr = String(decoded.role || "");
-    const isAdmin =
-      decoded.role === Role.ADMIN ||
-      decoded.role === Role.SUPER_ADMIN ||
-      roleStr === "ADMIN" ||
-      roleStr === "SUPER_ADMIN";
-
-    if (decoded && isAdmin) {
+    if (decoded && STAFF_ROLES.includes(roleStr)) {
       req.user = {
         id: decoded.id || "admin-session",
         email: decoded.email || "admin@unihelpconsultants.com",
@@ -120,7 +120,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       success: false,
       error: { code: "UNAUTHORIZED", message: "User account inactive or not found" },
     });
-  } catch (error) {
+  } catch (_error) {
     return res.status(401).json({
       success: false,
       error: { code: "INVALID_TOKEN", message: "Invalid or expired authorization token" },
@@ -137,7 +137,8 @@ export function requireRole(allowedRoles: Role[]) {
       });
     }
 
-    if (!allowedRoles.includes(req.user.role)) {
+    const allowedStrings = allowedRoles.map((r) => String(r));
+    if (!allowedStrings.includes(String(req.user.role))) {
       return res.status(403).json({
         success: false,
         error: { code: "FORBIDDEN", message: "Insufficient permissions to perform this operation" },

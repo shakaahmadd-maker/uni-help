@@ -687,7 +687,7 @@ router.get("/", async (_req: Request, res: Response) => {
       }
 
       if (stories && stories.length > 0) {
-        res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
         return res.json({
           success: true,
           data: stories,
@@ -696,7 +696,7 @@ router.get("/", async (_req: Request, res: Response) => {
     }
 
     const fallback = readFallbackStories();
-    res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     return res.json({
       success: true,
       data: fallback,
@@ -704,7 +704,7 @@ router.get("/", async (_req: Request, res: Response) => {
   } catch (error: any) {
     console.warn("[Prisma Stories] Database query error, using fallback storage:", error.message);
     const fallback = readFallbackStories();
-    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     return res.json({
       success: true,
       data: fallback,
@@ -714,6 +714,7 @@ router.get("/", async (_req: Request, res: Response) => {
 
 // POST /api/stories/sync - Bulk force-sync success stories directly to PostgreSQL (Admin protected)
 router.post("/sync", requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   try {
     const rawStories = req.body?.stories || req.body || [];
     const storiesArray: any[] = Array.isArray(rawStories) ? rawStories : [rawStories];
@@ -726,7 +727,7 @@ router.post("/sync", requireAuth, requireAdmin, async (req: Request, res: Respon
         if (!item || !item.name) continue;
         const targetId = item.id || `story-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const legacyId = item.legacyId || item.id || null;
-        
+
         const existingRecord = await prisma.successStory.findFirst({
           where: {
             OR: [
@@ -807,6 +808,7 @@ router.post("/sync", requireAuth, requireAdmin, async (req: Request, res: Respon
 
 // POST /api/stories - Create or upsert a single success story (Admin protected)
 router.post("/", requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   try {
     const body = req.body || {};
     const targetId = body.id || `story-${Date.now()}`;
@@ -873,9 +875,7 @@ router.post("/", requireAuth, requireAdmin, async (req: Request, res: Response) 
           createdAt,
         },
       });
-    }
-
-    if (!storyRecord) {
+    } else {
       storyRecord = {
         id: targetId,
         legacyId,
@@ -921,6 +921,7 @@ router.post("/", requireAuth, requireAdmin, async (req: Request, res: Response) 
 
 // PUT /api/stories/:id - Update existing success story (Admin protected)
 router.put("/:id", requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   try {
     const { id } = req.params;
     const body = req.body || {};
@@ -929,35 +930,35 @@ router.put("/:id", requireAuth, requireAdmin, async (req: Request, res: Response
 
     if (isDb) {
       await ensureStoriesTable();
-      try {
-        const existing = await prisma.successStory.findFirst({
-          where: {
-            OR: [{ id }, { legacyId: id }],
-          },
+      const existing = await prisma.successStory.findFirst({
+        where: {
+          OR: [{ id }, { legacyId: id }],
+        },
+      });
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Success story not found in database" },
         });
-        if (existing) {
-          updatedRecord = await prisma.successStory.update({
-            where: { id: existing.id },
-            data: {
-              ...(body.name !== undefined && { name: body.name }),
-              ...(body.maskedName !== undefined && { maskedName: body.maskedName }),
-              ...(body.city !== undefined && { city: body.city }),
-              ...(body.stream !== undefined && { stream: body.stream }),
-              ...(body.review !== undefined && { review: body.review }),
-              ...(body.rating !== undefined && { rating: typeof body.rating === "number" ? body.rating : 5 }),
-              ...(body.clientPic !== undefined && { clientPic: body.clientPic }),
-              ...(body.visaStamp !== undefined && { visaStamp: body.visaStamp }),
-              ...(body.stampId !== undefined && { stampId: body.stampId }),
-              ...(body.visaGrantDate !== undefined && { visaGrantDate: body.visaGrantDate }),
-              ...(body.isPublished !== undefined && { isPublished: Boolean(body.isPublished) }),
-              ...(body.displayOrder !== undefined && { displayOrder: Number(body.displayOrder) }),
-            },
-          });
-        }
-      } catch (_e) {}
-    }
-
-    if (!updatedRecord) {
+      }
+      updatedRecord = await prisma.successStory.update({
+        where: { id: existing.id },
+        data: {
+          ...(body.name !== undefined && { name: body.name }),
+          ...(body.maskedName !== undefined && { maskedName: body.maskedName }),
+          ...(body.city !== undefined && { city: body.city }),
+          ...(body.stream !== undefined && { stream: body.stream }),
+          ...(body.review !== undefined && { review: body.review }),
+          ...(body.rating !== undefined && { rating: typeof body.rating === "number" ? body.rating : 5 }),
+          ...(body.clientPic !== undefined && { clientPic: body.clientPic }),
+          ...(body.visaStamp !== undefined && { visaStamp: body.visaStamp }),
+          ...(body.stampId !== undefined && { stampId: body.stampId }),
+          ...(body.visaGrantDate !== undefined && { visaGrantDate: body.visaGrantDate }),
+          ...(body.isPublished !== undefined && { isPublished: Boolean(body.isPublished) }),
+          ...(body.displayOrder !== undefined && { displayOrder: Number(body.displayOrder) }),
+        },
+      });
+    } else {
       const stories = readFallbackStories();
       const idx = stories.findIndex((s) => s.id === id || s.legacyId === id);
       if (idx === -1) {
@@ -994,24 +995,27 @@ router.put("/:id", requireAuth, requireAdmin, async (req: Request, res: Response
 
 // DELETE /api/stories/:id - Delete story (Admin protected)
 router.delete("/:id", requireAuth, requireAdmin, async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   try {
     const { id } = req.params;
     const isDb = getIsDatabaseConfigured();
 
     if (isDb) {
       await ensureStoriesTable();
-      try {
-        const existing = await prisma.successStory.findFirst({
-          where: {
-            OR: [{ id }, { legacyId: id }],
-          },
+      const existing = await prisma.successStory.findFirst({
+        where: {
+          OR: [{ id }, { legacyId: id }],
+        },
+      });
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Success story not found in database" },
         });
-        if (existing) {
-          await prisma.successStory.delete({
-            where: { id: existing.id },
-          });
-        }
-      } catch (_e) {}
+      }
+      await prisma.successStory.delete({
+        where: { id: existing.id },
+      });
     }
 
     // Remove from local fallback

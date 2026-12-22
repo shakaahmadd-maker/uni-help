@@ -6,6 +6,11 @@ import { SubmissionStatus } from "@prisma/client";
 
 const router = Router();
 
+router.use((_req: Request, res: Response, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  next();
+});
+
 // POST /api/submissions (Public student lead creation)
 router.post("/", validateBody(submissionCreateSchema), async (req: Request, res: Response) => {
   try {
