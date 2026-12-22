@@ -45,7 +45,10 @@ RUN tr -d '\r' < ./entrypoint.sh > ./entrypoint.sh.tmp && mv ./entrypoint.sh.tmp
 # Copy compiled JavaScript output from builder stage
 COPY --from=builder /app/dist ./dist
 
-# Ensure node user owns the application files
+# Pre-create writable local storage directories for vault documents and extension .zip releases
+RUN mkdir -p /app/data/vault-uploads/extension-releases
+
+# Ensure node user owns the application and storage files
 RUN chown -R node:node /app
 
 # Non-root user for security
