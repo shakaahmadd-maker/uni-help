@@ -71,11 +71,27 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
     }
   };
 
+  const guessStudentDocType = (fileName: string): VaultDocType => {
+    const lower = fileName.toLowerCase();
+    if (lower.includes("bank") || lower.includes("blocked") || lower.includes("sponsor")) return "BANK_STATEMENT";
+    if (/\bhssc\b|\binter(mediate)?\b|\bf\.?sc\b|\bics\b|\bi\.?com\b|\b12th\b|a[\s_-]*level/.test(lower)) return "INTER_HSSC";
+    if (/\bmatric|\bssc\b|\b10th\b|o[\s_-]*level/.test(lower)) return "MATRIC_SSC";
+    if (lower.includes("passport")) return "PASSPORT";
+    if (lower.includes("transcript") || lower.includes("marksheet") || /\bdmc\b/.test(lower)) return "TRANSCRIPT";
+    if (lower.includes("degree") || lower.includes("diploma")) return "DEGREE";
+    if (lower.includes("ielts") || lower.includes("toefl") || lower.includes("pte") || lower.includes("duolingo")) return "IELTS";
+    if (/\bcv\b/.test(lower) || lower.includes("resume")) return "CV";
+    if (/\bsop\b|\blom\b/.test(lower) || lower.includes("motivation") || lower.includes("statement of purpose")) return "SOP";
+    if (/\blor\b/.test(lower) || lower.includes("recommend")) return "LOR";
+    if (lower.includes("experience") || lower.includes("employment")) return "EXPERIENCE_LETTER";
+    return "OTHER";
+  };
+
   const handleFilePick = (files: FileList | File[]) => {
     const items = Array.from(files).map((file) => ({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
-      docType: "OTHER" as VaultDocType,
+      docType: guessStudentDocType(file.name),
     }));
     setStagedFiles((prev) => [...prev, ...items]);
   };

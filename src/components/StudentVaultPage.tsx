@@ -54,6 +54,8 @@ interface QueuedUploadFile {
 
 const APPLICATION_DOC_TYPES: readonly VaultDocType[] = [
   "PASSPORT",
+  "MATRIC_SSC",
+  "INTER_HSSC",
   "TRANSCRIPT",
   "DEGREE",
   "IELTS",
@@ -72,42 +74,95 @@ function isApplicationDocType(docType: string): boolean {
   return (APPLICATION_DOC_TYPES as readonly string[]).includes(String(docType || "").toUpperCase());
 }
 
-function guessDocTypeForTab(fileName: string, tab: "application_docs" | "other_docs"): VaultDocType {
+/**
+ * Automatically classifies an uploaded file:
+ * - Application docs (Passport, Matric SSC, Inter HSSC, Transcript, Degree, IELTS, CV, SOP, LOR, Experience Letter)
+ *   are routed to Application Documents.
+ * - Everything else (Bank statements, APS, CNIC, Domicile, Visa, Offer letters, Affidavits, or any other file)
+ *   is automatically routed to Other Important Docs.
+ */
+function autoClassifyDocType(fileName: string): VaultDocType {
   const lower = fileName.toLowerCase();
 
-  if (tab === "other_docs") {
-    if (
-      lower.includes("bank") ||
-      lower.includes("blocked") ||
-      lower.includes("sponsor") ||
-      lower.includes("statement") ||
-      lower.includes("financial") ||
-      lower.includes("fund")
-    ) {
-      return "BANK_STATEMENT";
-    }
-    return "OTHER";
+  // Check explicit non-application / financial files first
+  if (
+    lower.includes("bank") ||
+    lower.includes("blocked") ||
+    lower.includes("sperrkonto") ||
+    lower.includes("sponsor") ||
+    lower.includes("financial") ||
+    lower.includes("statement_of_account") ||
+    lower.includes("account statement")
+  ) {
+    return "BANK_STATEMENT";
+  }
+
+  // Check Inter (HSSC) before Matric (SSC) because "hssc" contains "ssc"
+  if (
+    /\bhssc\b/.test(lower) ||
+    /\binter(mediate)?\b/.test(lower) ||
+    /\bf\.?sc\b/.test(lower) ||
+    /\bics\b/.test(lower) ||
+    /\bi\.?com\b/.test(lower) ||
+    /\b12th\b/.test(lower) ||
+    /\b11th\b/.test(lower) ||
+    /a[\s_-]*level/.test(lower) ||
+    /higher[\s_-]*secondary/.test(lower)
+  ) {
+    return "INTER_HSSC";
+  }
+
+  // Matric (SSC)
+  if (
+    /\bmatric/.test(lower) ||
+    /\bssc\b/.test(lower) ||
+    /\b10th\b/.test(lower) ||
+    /\b9th\b/.test(lower) ||
+    /o[\s_-]*level/.test(lower) ||
+    /secondary[\s_-]*school/.test(lower)
+  ) {
+    return "MATRIC_SSC";
   }
 
   if (lower.includes("passport")) return "PASSPORT";
-  if (lower.includes("transcript") || lower.includes("marksheet") || lower.includes("dmc"))
+  if (lower.includes("transcript") || lower.includes("marksheet") || /\bdmc\b/.test(lower))
     return "TRANSCRIPT";
-  if (lower.includes("degree") || lower.includes("diploma") || lower.includes("certificate"))
+  if (
+    lower.includes("degree") ||
+    lower.includes("diploma") ||
+    lower.includes("bachelor") ||
+    lower.includes("bs ") ||
+    lower.includes("provisional")
+  )
     return "DEGREE";
   if (
     lower.includes("ielts") ||
     lower.includes("toefl") ||
     lower.includes("pte") ||
-    lower.includes("duolingo")
+    lower.includes("duolingo") ||
+    lower.includes("english prof") ||
+    lower.includes("moi")
   )
     return "IELTS";
-  if (lower.includes("cv") || lower.includes("resume")) return "CV";
-  if (lower.includes("sop") || lower.includes("statement") || lower.includes("motivation") || lower.includes("lom"))
+  if (/\bcv\b/.test(lower) || lower.includes("resume") || lower.includes("curriculum")) return "CV";
+  if (
+    /\bsop\b/.test(lower) ||
+    /\blom\b/.test(lower) ||
+    lower.includes("statement of purpose") ||
+    lower.includes("motivation") ||
+    lower.includes("personal statement")
+  )
     return "SOP";
-  if (lower.includes("lor") || lower.includes("recommend") || lower.includes("reference"))
+  if (
+    /\blor\b/.test(lower) ||
+    lower.includes("recommend") ||
+    lower.includes("reference letter")
+  )
     return "LOR";
   if (lower.includes("experience") || lower.includes("employment")) return "EXPERIENCE_LETTER";
-  return "PASSPORT";
+
+  // All remaining documents automatically go into Other Important Docs
+  return "OTHER";
 }
 
 function getStudentInitials(name: string): string {
@@ -362,12 +417,10 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   };
 
   const addFilesToQueue = (files: FileList | File[]) => {
-    const docTab: "application_docs" | "other_docs" =
-      activeTab === "other_docs" ? "other_docs" : "application_docs";
     const incoming = Array.from(files).map((file) => ({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
-      docType: guessDocTypeForTab(file.name, docTab),
+      docType: autoClassifyDocType(file.name),
     }));
     setQueuedFiles((prev) => [...prev, ...incoming]);
   };
@@ -411,12 +464,24 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
       setActiveProfile(res.profile);
       setQueuedFiles([]);
+      const appCount = res.uploaded.filter((d) => isApplicationDocType(d.docType)).length;
+      const otherCount = res.uploaded.length - appCount;
+      const summaryParts: string[] = [];
+      if (appCount > 0) {
+        summaryParts.push(`${appCount} Application ${appCount === 1 ? "doc" : "docs"}`);
+      }
+      if (otherCount > 0) {
+        summaryParts.push(`${otherCount} Other Important ${otherCount === 1 ? "doc" : "docs"}`);
+      }
       setBanner({
         type: "success",
-        text: `Saved ${res.uploaded.length} file${res.uploaded.length === 1 ? "" : "s"} to ${res.profile.fullName}'s ${
-          activeTab === "other_docs" ? "Other Important Documents" : "Application Documents"
-        }.`,
+        text: `Saved ${summaryParts.join(" and ")} for ${res.profile.fullName}. Files were automatically sorted into their respective tabs.`,
       });
+      if (activeTab === "application_docs" && appCount === 0 && otherCount > 0) {
+        setActiveTab("other_docs");
+      } else if (activeTab === "other_docs" && otherCount === 0 && appCount > 0) {
+        setActiveTab("application_docs");
+      }
       await loadProfilesList();
     } catch (err: any) {
       setBanner({ type: "error", text: err?.message || "Document upload failed." });
@@ -619,9 +684,6 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       </div>
     );
   }
-
-  const activeDocOptions =
-    activeTab === "other_docs" ? OTHER_IMPORTANT_DOC_TYPES : APPLICATION_DOC_TYPES;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pt-32 sm:pt-36 pb-20 px-4 sm:px-6 lg:px-8">
@@ -1004,7 +1066,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                       </div>
 
                       {activeTab === "application_docs" && (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
                           {APPLICATION_DOC_TYPES.map((code) => {
                             const hasDoc = presentApplicationTypes.has(code);
                             const label = VAULT_DOC_TYPE_META[code].label;
@@ -1062,11 +1124,11 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                         <Upload className="h-6 w-6 text-[#1E3A8A] mx-auto mb-2" />
                         <p className="text-sm font-semibold text-slate-800">
                           {activeTab === "application_docs"
-                            ? "Drop Passport, Transcripts, Degree, IELTS, CV, SOP, or LOR here"
-                            : "Drop Bank Statements, Blocked Account, APS, Visa, or Other Important Docs here"}
+                            ? "Drop Passport, Matric (SSC), Inter (HSSC), Transcripts, Degree, IELTS, CV, SOP, or LOR"
+                            : "Drop Bank Statements, Blocked Account, APS, CNIC, Visa, or Other Important Docs"}
                         </p>
                         <p className="text-xs text-slate-500 mt-1">
-                          Click to select one or multiple files (PDF, JPG, PNG, DOC, DOCX — max 15 MB each)
+                          Files auto-sort into Application Documents or Other Important Docs (PDF, JPG, PNG, DOC, DOCX — max 15 MB each)
                         </p>
                       </div>
 
@@ -1088,57 +1150,78 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           </div>
 
                           <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                            {queuedFiles.map((item) => (
-                              <div
-                                key={item.id}
-                                className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-2.5 rounded-lg bg-white border border-slate-200"
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                  <FileText className="h-4 w-4 text-[#1E3A8A] shrink-0" />
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-xs font-semibold text-slate-900 truncate">
-                                      {item.file.name}
-                                    </p>
-                                    <p className="text-[11px] text-slate-500 tabular-nums">
-                                      {(item.file.size / 1024).toFixed(0)} KB
-                                    </p>
+                            {queuedFiles.map((item) => {
+                              const goesToApp = isApplicationDocType(item.docType);
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-2.5 rounded-lg bg-white border border-slate-200"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                    <FileText className="h-4 w-4 text-[#1E3A8A] shrink-0" />
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-xs font-semibold text-slate-900 truncate">
+                                        {item.file.name}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 tabular-nums">
+                                        {(item.file.size / 1024).toFixed(0)} KB ·{" "}
+                                        <span
+                                          className={
+                                            goesToApp
+                                              ? "text-[#1E3A8A] font-medium"
+                                              : "text-amber-700 font-medium"
+                                          }
+                                        >
+                                          Auto-folder: {goesToApp ? "Application Docs" : "Other Important Docs"}
+                                        </span>
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <select
+                                      aria-label={`Category for ${item.file.name}`}
+                                      value={item.docType}
+                                      onChange={(e) =>
+                                        setQueuedFiles((prev) =>
+                                          prev.map((q) =>
+                                            q.id === item.id
+                                              ? { ...q, docType: e.target.value as VaultDocType }
+                                              : q
+                                          )
+                                        )
+                                      }
+                                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
+                                    >
+                                      <optgroup label="Application Documents">
+                                        {APPLICATION_DOC_TYPES.map((dt) => (
+                                          <option key={dt} value={dt}>
+                                            {VAULT_DOC_TYPE_META[dt].label}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                      <optgroup label="Other Important Docs">
+                                        {OTHER_IMPORTANT_DOC_TYPES.map((dt) => (
+                                          <option key={dt} value={dt}>
+                                            {VAULT_DOC_TYPE_META[dt].label}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setQueuedFiles((prev) => prev.filter((q) => q.id !== item.id))
+                                      }
+                                      className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                                      aria-label="Remove file from queue"
+                                    >
+                                      <X className="h-4 w-4" />
+                                    </button>
                                   </div>
                                 </div>
-
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <select
-                                    aria-label={`Category for ${item.file.name}`}
-                                    value={item.docType}
-                                    onChange={(e) =>
-                                      setQueuedFiles((prev) =>
-                                        prev.map((q) =>
-                                          q.id === item.id
-                                            ? { ...q, docType: e.target.value as VaultDocType }
-                                            : q
-                                        )
-                                      )
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
-                                  >
-                                    {activeDocOptions.map((dt) => (
-                                      <option key={dt} value={dt}>
-                                        {VAULT_DOC_TYPE_META[dt].label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setQueuedFiles((prev) => prev.filter((q) => q.id !== item.id))
-                                    }
-                                    className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
-                                    aria-label="Remove file from queue"
-                                  >
-                                    <X className="h-4 w-4" />
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
 
                           <div className="flex justify-end">

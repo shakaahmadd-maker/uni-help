@@ -271,7 +271,7 @@ const FORM_MAPPING_SCHEMA = {
           suggestedDocType: {
             type: "string",
             description:
-              "Standard vault tag needed: PASSPORT, TRANSCRIPT, DEGREE, IELTS, CV, SOP, LOR, EXPERIENCE_LETTER, BANK_STATEMENT, or OTHER.",
+              "Standard vault tag needed: PASSPORT, MATRIC_SSC, INTER_HSSC, TRANSCRIPT, DEGREE, IELTS, CV, SOP, LOR, EXPERIENCE_LETTER, BANK_STATEMENT, or OTHER.",
           },
           reason: {
             type: "string",
@@ -289,6 +289,9 @@ const FORM_MAPPING_SCHEMA = {
 function inferSuggestedDocTypeFromLabel(input: FileInputDescriptor): string {
   const hay = `${input.label || ""} ${input.name || ""} ${input.id || ""}`.toLowerCase();
   if (/passport|travel\s*doc|identity\s*card|\bid\b/.test(hay)) return "PASSPORT";
+  if (/\bhssc\b|inter(mediate)?|\bfsc\b|higher\s*secondary|high\s*school|a[\s-]*level|12th/.test(hay))
+    return "INTER_HSSC";
+  if (/\bssc\b|matric|o[\s-]*level|10th|secondary\s*school/.test(hay)) return "MATRIC_SSC";
   if (/transcript|grade\s*sheet|mark\s*sheet|academic\s*record/.test(hay)) return "TRANSCRIPT";
   if (/degree|diploma|bachelor|graduation\s*cert/.test(hay)) return "DEGREE";
   if (/ielts|toefl|pte|duolingo|english|language\s*prof|testdaf|goethe/.test(hay)) return "IELTS";
@@ -308,11 +311,14 @@ function isClearlyIncompatibleMapping(input: FileInputDescriptor, docType: strin
   if (expected === "OTHER") return false;
   const normalizedDoc = String(docType || "OTHER").toUpperCase();
   if (normalizedDoc === expected) return false;
-  // Allow TRANSCRIPT <-> DEGREE only if the slot mentions both, otherwise enforce strict separation
+  // Allow TRANSCRIPT <-> DEGREE or MATRIC_SSC <-> INTER_HSSC only when the slot asks broadly
   const hay = `${input.label || ""} ${input.name || ""} ${input.id || ""}`.toLowerCase();
   if (
     (expected === "TRANSCRIPT" && normalizedDoc === "DEGREE" && /degree|diploma/.test(hay)) ||
-    (expected === "DEGREE" && normalizedDoc === "TRANSCRIPT" && /transcript|marks|grades/.test(hay))
+    (expected === "DEGREE" && normalizedDoc === "TRANSCRIPT" && /transcript|marks|grades/.test(hay)) ||
+    ((expected === "MATRIC_SSC" || expected === "INTER_HSSC") &&
+      (normalizedDoc === "MATRIC_SSC" || normalizedDoc === "INTER_HSSC") &&
+      /high\s*school|secondary\s*school/.test(hay))
   ) {
     return false;
   }

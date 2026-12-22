@@ -2,6 +2,8 @@ import { apiRequest, getApiBase, getAuthToken } from "./client";
 
 export const VAULT_DOC_TYPES = [
   "PASSPORT",
+  "MATRIC_SSC",
+  "INTER_HSSC",
   "TRANSCRIPT",
   "DEGREE",
   "IELTS",
@@ -22,6 +24,16 @@ export const VAULT_DOC_TYPE_META: Record<
   PASSPORT: {
     label: "Passport",
     description: "Bio-data page scan (authoritative for legal name, DOB, passport number & expiry)",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  MATRIC_SSC: {
+    label: "Matric (SSC)",
+    description: "Secondary School Certificate (Matric / 10th / O-Level) marksheet and certificate",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  INTER_HSSC: {
+    label: "Inter (HSSC)",
+    description: "Higher Secondary School Certificate (Inter / FSc / FA / ICS / 12th / A-Level) marksheet and certificate",
     acceptedFormats: "PDF, JPG, PNG",
   },
   TRANSCRIPT: {

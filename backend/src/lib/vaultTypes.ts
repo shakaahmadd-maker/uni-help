@@ -4,6 +4,8 @@ import crypto from "crypto";
 
 export const VAULT_DOC_TYPES = [
   "PASSPORT",
+  "MATRIC_SSC",
+  "INTER_HSSC",
   "TRANSCRIPT",
   "DEGREE",
   "IELTS",
@@ -254,6 +256,12 @@ export function normalizeDocType(raw?: string): VaultDocType {
   const upper = String(raw || "OTHER").toUpperCase().trim().replace(/[\s-]+/g, "_");
   if ((VAULT_DOC_TYPES as readonly string[]).includes(upper)) {
     return upper as VaultDocType;
+  }
+  if (["MATRIC", "SSC", "MATRICULATION", "O_LEVEL", "OLEVEL", "SSC_MATRIC"].includes(upper)) {
+    return "MATRIC_SSC";
+  }
+  if (["INTER", "HSSC", "INTERMEDIATE", "FSC", "A_LEVEL", "ALEVEL", "HSSC_INTER"].includes(upper)) {
+    return "INTER_HSSC";
   }
   return "OTHER";
 }
