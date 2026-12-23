@@ -380,7 +380,9 @@
     for (const st of filtered) {
       const opt = document.createElement("option");
       opt.value = st.id;
-      const ready = st.readiness ? `${st.readiness.readyCount}/${st.readiness.totalSlots} core` : `${st.docCount} files`;
+      const totalCore =
+        st.readiness?.applicableCount ?? st.readiness?.totalCore ?? st.readiness?.totalSlots ?? 10;
+      const ready = st.readiness ? `${st.readiness.readyCount}/${totalCore} core` : `${st.docCount} files`;
       opt.textContent = `${st.fullName} · ${ready}`;
       els.studentSelect.appendChild(opt);
     }
@@ -447,8 +449,13 @@
       state.selectedStudentDetail = detail;
 
       const docCount = (detail.documents || []).length;
+      const totalCore =
+        detail.readiness?.applicableCount ??
+        detail.readiness?.totalCore ??
+        detail.readiness?.totalSlots ??
+        10;
       const coreText = detail.readiness
-        ? `${detail.readiness.readyCount}/${detail.readiness.totalSlots} core`
+        ? `${detail.readiness.readyCount}/${totalCore} core`
         : `${docCount} files`;
       const statusText = detail.status === "verified" ? "Verified" : "Draft";
       els.studentMetaSummary.textContent = `${coreText} · ${docCount} files · ${statusText}`;
@@ -1299,21 +1306,34 @@
         els.langNotice.classList.add("hidden");
       }
 
-      // Download raw bytes for matched Vault files
+      // Download raw bytes for matched Vault files (isolate per-file errors so 1 missing legacy file never blocks others)
       const attachmentsByFrame = new Map();
       const matchedFileInfoByUid = new Map();
+      const failedDownloads = [];
       for (const fm of mapped.fileMappings || []) {
         const fId = uidToFrameId.get(fm.uid) ?? 0;
-        const base64Data = await downloadDocumentAsBase64(fm.docId);
-        const list = attachmentsByFrame.get(fId) || [];
-        list.push({
-          uid: fm.uid,
-          fileName: fm.fileName,
-          mimeType: fm.mimeType,
-          base64Data,
-        });
-        attachmentsByFrame.set(fId, list);
-        matchedFileInfoByUid.set(fm.uid, fm);
+        try {
+          const base64Data = await downloadDocumentAsBase64(fm.docId);
+          const list = attachmentsByFrame.get(fId) || [];
+          list.push({
+            uid: fm.uid,
+            fileName: fm.fileName,
+            mimeType: fm.mimeType,
+            base64Data,
+          });
+          attachmentsByFrame.set(fId, list);
+          matchedFileInfoByUid.set(fm.uid, fm);
+        } catch (dlErr) {
+          failedDownloads.push({
+            uid: fm.uid,
+            label: rawSlotsByUid.get(fm.uid)?.label || fm.fileName || "Document Upload",
+            suggestedDocType: "OTHER",
+            reason: `Vault file "${fm.fileName}" could not be read (${dlErr?.message || "re-upload in Vault"}).`,
+          });
+        }
+      }
+      if (failedDownloads.length > 0) {
+        mapped.missingDocs = [...(mapped.missingDocs || []), ...failedDownloads];
       }
 
       // Group fieldMappings and missingDocs per frameId
@@ -1346,6 +1366,7 @@
       let totalFilled = 0;
       let totalAttached = 0;
       let totalSkipped = 0;
+      let totalInferred = 0;
       const undoableFrames = [];
       const attachedMetaByUid = new Map();
 
@@ -1362,6 +1383,7 @@
           totalFilled += res.filledCount || 0;
           totalAttached += res.attachedCount || 0;
           totalSkipped += res.skippedProtected || 0;
+          totalInferred += res.inferredCount || 0;
           if (res.canUndo) undoableFrames.push(fId);
           for (const am of res.attachedMeta || []) {
             attachedMetaByUid.set(am.uid, am);
@@ -1426,6 +1448,7 @@
 
       const parts = [];
       if (!docsOnly) parts.push(`Filled ${totalFilled} field(s)`);
+      if (!docsOnly && totalInferred > 0) parts.push(`${totalInferred} AI-inferred (verify amber)`);
       if (totalSkipped > 0) parts.push(`${totalSkipped} protected`);
       if (totalAttached > 0) parts.push(`attached ${totalAttached} file(s)`);
       if (!docsOnly && state.essayDrafts.length > 0) {

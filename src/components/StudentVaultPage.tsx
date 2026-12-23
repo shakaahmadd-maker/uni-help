@@ -60,6 +60,7 @@ import {
   StudentVaultSummary,
   StudentVaultDocItem,
   fileToBase64,
+  resolveFileMimeType,
 } from "../api/vault";
 import { authApi } from "../api/auth";
 import { getAuthToken, setAuthToken } from "../api/client";
@@ -1375,18 +1376,49 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   };
 
   // Document uploads (slot direct upload + queued batch upload)
-  const uploadFilesForSlot = async (slot: VaultDocType, files: FileList | File[]) => {
-    if (!activeProfile) return;
-    const list = Array.from(files);
-    if (list.length === 0) return;
-    setSlotUploading(slot);
-    try {
+  const MAX_SINGLE_FILE_BYTES = 15 * 1024 * 1024;
+
+  const uploadBatchedItems = async (
+    items: Array<{ docType: VaultDocType; file: File }>
+  ): Promise<StudentVaultProfileDetail | null> => {
+    if (!activeProfile) return null;
+    for (const item of items) {
+      if (item.file.size === 0) {
+        throw new Error(`"${item.file.name}" is empty (0 bytes) and cannot be uploaded.`);
+      }
+      if (item.file.size > MAX_SINGLE_FILE_BYTES) {
+        throw new Error(
+          `"${item.file.name}" is ${(item.file.size / (1024 * 1024)).toFixed(1)} MB. Maximum allowed per file is 15 MB.`
+        );
+      }
+    }
+
+    // Batch uploads into safe chunks (max 5 files or 18 MB raw per request) so large drops never hit proxy/body limits
+    const batches: Array<Array<{ docType: VaultDocType; file: File }>> = [];
+    let currentBatch: Array<{ docType: VaultDocType; file: File }> = [];
+    let currentBytes = 0;
+    for (const item of items) {
+      if (
+        currentBatch.length >= 5 ||
+        (currentBatch.length > 0 && currentBytes + item.file.size > 18 * 1024 * 1024)
+      ) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentBytes = 0;
+      }
+      currentBatch.push(item);
+      currentBytes += item.file.size;
+    }
+    if (currentBatch.length > 0) batches.push(currentBatch);
+
+    let latestProfile: StudentVaultProfileDetail | null = null;
+    for (const batch of batches) {
       const payload = await Promise.all(
-        list.map(async (f) => ({
-          docType: slot,
-          fileName: f.name,
-          mimeType: f.type || "application/octet-stream",
-          base64Data: await fileToBase64(f),
+        batch.map(async (item) => ({
+          docType: item.docType,
+          fileName: item.file.name,
+          mimeType: resolveFileMimeType(item.file),
+          base64Data: await fileToBase64(item.file),
         }))
       );
       const res = await vaultApi.uploadCounselorDocuments(activeProfile.studentId, payload, {
@@ -1395,7 +1427,21 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         phone: activeProfile.phone || undefined,
       });
       if (res.profile) {
-        syncProfileState(res.profile);
+        latestProfile = res.profile;
+      }
+    }
+    return latestProfile;
+  };
+
+  const uploadFilesForSlot = async (slot: VaultDocType, files: FileList | File[]) => {
+    if (!activeProfile) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setSlotUploading(slot);
+    try {
+      const updatedProfile = await uploadBatchedItems(list.map((file) => ({ docType: slot, file })));
+      if (updatedProfile) {
+        syncProfileState(updatedProfile);
       }
       pushToast(
         `Uploaded ${list.length} file${list.length > 1 ? "s" : ""} to ${VAULT_DOC_TYPE_META[slot].label}.`,
@@ -1428,21 +1474,11 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     if (!activeProfile || queuedFiles.length === 0) return;
     setUploadingQueue(true);
     try {
-      const payload = await Promise.all(
-        queuedFiles.map(async (item) => ({
-          docType: item.docType,
-          fileName: item.file.name,
-          mimeType: item.file.type || "application/octet-stream",
-          base64Data: await fileToBase64(item.file),
-        }))
+      const updatedProfile = await uploadBatchedItems(
+        queuedFiles.map((item) => ({ docType: item.docType, file: item.file }))
       );
-      const res = await vaultApi.uploadCounselorDocuments(activeProfile.studentId, payload, {
-        fullName: activeProfile.fullName,
-        email: activeProfile.email || undefined,
-        phone: activeProfile.phone || undefined,
-      });
-      if (res.profile) {
-        syncProfileState(res.profile);
+      if (updatedProfile) {
+        syncProfileState(updatedProfile);
       }
       const count = queuedFiles.length;
       setQueuedFiles([]);

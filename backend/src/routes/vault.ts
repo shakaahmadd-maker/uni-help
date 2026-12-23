@@ -23,7 +23,7 @@ const createProfileSchema = z.object({
   studentId: z.string().min(1).max(120),
   fullName: z.string().min(1).max(160),
   email: z.string().email().optional().or(z.literal("")),
-  phone: z.string().max(40).optional().or(z.literal("")),
+  phone: z.string().max(120).optional().or(z.literal("")),
 });
 
 const ALL_ACCEPTED_APP_STATUSES = [
@@ -41,9 +41,9 @@ const ALL_ACCEPTED_APP_STATUSES = [
 ] as const;
 
 const updateProfileSchema = z.object({
-  fullName: z.string().min(1).max(160).optional(),
-  email: z.string().max(160).optional().nullable(),
-  phone: z.string().max(40).optional().nullable(),
+  fullName: z.string().min(1).max(200).optional(),
+  email: z.string().max(200).optional().nullable(),
+  phone: z.string().max(120).optional().nullable(),
   status: z.enum(["draft", "verified"]).optional(),
   extractedJson: z.record(z.string(), z.any()).optional(),
   naDocTypes: z.array(z.string()).max(20).optional(),
@@ -99,17 +99,17 @@ const timelineNoteSchema = z.object({
 });
 
 const uploadFileItemSchema = z.object({
-  docType: z.string().default("OTHER"),
-  fileName: z.string().min(1).max(200),
-  mimeType: z.string().min(1).max(120),
+  docType: z.string().optional().default("OTHER"),
+  fileName: z.string().min(1).max(300),
+  mimeType: z.string().max(160).optional().default("application/octet-stream"),
   base64Data: z.string().min(1),
 });
 
 const uploadFilesSchema = z.object({
-  files: z.array(uploadFileItemSchema).min(1).max(20),
-  fullName: z.string().max(160).optional(),
-  email: z.string().max(160).optional(),
-  phone: z.string().max(40).optional(),
+  files: z.array(uploadFileItemSchema).min(1).max(50),
+  fullName: z.string().max(240).nullable().optional(),
+  email: z.string().max(240).nullable().optional(),
+  phone: z.string().max(160).nullable().optional(),
 });
 
 const createTokenSchema = z.object({
@@ -197,9 +197,9 @@ adminVaultRouter.post("/bulk", async (req: Request, res: Response) => {
         .array(
           z.object({
             studentId: z.string().min(1).max(120),
-            fullName: z.string().min(1).max(160),
-            email: z.string().max(160).optional().or(z.literal("")),
-            phone: z.string().max(40).optional().or(z.literal("")),
+            fullName: z.string().min(1).max(200),
+            email: z.string().max(200).optional().or(z.literal("")),
+            phone: z.string().max(120).optional().or(z.literal("")),
             extractedJson: z.record(z.string(), z.any()).optional(),
           })
         )
@@ -406,11 +406,15 @@ adminVaultRouter.post("/:id/documents", async (req: Request, res: Response) => {
     const id = decodeURIComponent(String(req.params.id || "")).trim();
     const parsed = uploadFilesSchema.safeParse(req.body);
     if (!parsed.success) {
+      const firstIssue = parsed.error.errors[0];
+      const fieldHint = firstIssue
+        ? `${firstIssue.path.join(".") || "payload"}: ${firstIssue.message}`
+        : "check file size, format, and student details";
       return res.status(400).json({
         success: false,
         error: {
           code: "VALIDATION_ERROR",
-          message: "Invalid document upload payload",
+          message: `Invalid document upload payload (${fieldHint})`,
           details: parsed.error.errors,
         },
       });

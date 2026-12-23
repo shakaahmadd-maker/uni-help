@@ -17,6 +17,7 @@ import {
   VaultDocType,
   StudentVaultDocItem,
   fileToBase64,
+  resolveFileMimeType,
 } from "../api/vault";
 
 interface MyDocumentsPageProps {
@@ -104,8 +105,8 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
       const encoded = await Promise.all(
         stagedFiles.map(async (s) => ({
           docType: s.docType,
-          fileName: s.file.name,
-          mimeType: s.file.type || "application/octet-stream",
+          fileName: s.file.name.slice(0, 190),
+          mimeType: resolveFileMimeType(s.file),
           base64Data: await fileToBase64(s.file),
         }))
       );

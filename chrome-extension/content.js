@@ -4,11 +4,72 @@
 
   let uidCounter = 0;
   const uidToElement = new Map();
+  const radioGroupsByUid = new Map();
+  const checkboxGroupsByUid = new Map();
   const userEditedUids = new Set();
   const preFillSnapshots = new Map();
   let lastRightClickedElement = null;
   let lastKnownFormSignature = "";
   let wizardDebounceTimer = null;
+
+  // ==========================================
+  // TEXT NORMALIZATION & SYNONYM HELPERS
+  // ==========================================
+  function normalizeText(str) {
+    return String(str || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[.,;:!?*]/g, " ")
+      .replace(/\s+/g, " ")
+      .toLowerCase()
+      .trim();
+  }
+
+  const MONTH_SYNONYMS = [
+    ["1", "01", "jan", "january", "janvier", "januar", "gennaio", "enero"],
+    ["2", "02", "feb", "february", "fevrier", "februar", "febbraio", "febrero"],
+    ["3", "03", "mar", "march", "mars", "marz", "maerz", "marzo"],
+    ["4", "04", "apr", "april", "avril", "aprile", "abril"],
+    ["5", "05", "may", "mai", "maggio", "mayo"],
+    ["6", "06", "jun", "june", "juin", "juni", "giugno", "junio"],
+    ["7", "07", "jul", "july", "juillet", "juli", "luglio", "julio"],
+    ["8", "08", "aug", "august", "aout", "agosto"],
+    ["9", "09", "sep", "sept", "september", "septembre", "settembre", "septiembre"],
+    ["10", "oct", "october", "octobre", "oktober", "ottobre", "octubre"],
+    ["11", "nov", "november", "novembre", "noviembre"],
+    ["12", "dec", "december", "decembre", "dezember", "dicembre", "diciembre"],
+  ];
+
+  const RADIO_SYNONYM_GROUPS = [
+    ["male", "m", "mr", "mister", "monsieur", "herr", "signor", "sig", "sr", "senor", "man", "homme", "mannlich", "maennlich", "maschio", "masculin"],
+    ["female", "f", "mrs", "ms", "miss", "madame", "mme", "mademoiselle", "mlle", "frau", "signora", "sig ra", "sra", "senora", "woman", "femme", "weiblich", "femmina", "feminin"],
+    ["other", "neutral", "non binary", "non-binary", "divers", "autre", "altro", "mx", "unspecified"],
+    ["yes", "true", "oui", "ja", "si", "1"],
+    ["no", "false", "non", "nein", "0"],
+  ];
+
+  function getMonthIndex(norm) {
+    for (let i = 0; i < MONTH_SYNONYMS.length; i++) {
+      if (MONTH_SYNONYMS[i].includes(norm)) return i;
+    }
+    return -1;
+  }
+
+  function findRadioSynonymGroup(norm) {
+    for (const grp of RADIO_SYNONYM_GROUPS) {
+      if (grp.includes(norm)) return grp;
+    }
+    return null;
+  }
+
+  function isPlaceholderOptionText(text, value) {
+    const norm = normalizeText(text);
+    if (!norm) return true;
+    if (String(value || "").trim() === "" && /^(please\s+)?(select|choose|pick|day|month|year|jour|mois|annee|tag|monat|jahr|giorno|mese|anno|choisir|selectionner|bitte\s+wahlen|seleziona|--)/.test(norm)) {
+      return true;
+    }
+    return /^(--\s*)?(please\s+select|select\s+an?\s+option|choose|day|month|year|jour|mois|annee|tag|monat|jahr)(\s*--)?$/.test(norm);
+  }
 
   // ==========================================
   // SHADOW DOM-AWARE QUERY HELPERS
@@ -85,6 +146,78 @@
     }
   }
 
+  function getOptionOwnLabel(el) {
+    const rootNode = el.getRootNode ? el.getRootNode() : document;
+    if (el.id && rootNode && rootNode.querySelector) {
+      try {
+        const explicit = rootNode.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (explicit && explicit.textContent && explicit.textContent.trim()) {
+          return explicit.textContent.replace(/\s+/g, " ").trim();
+        }
+      } catch {}
+    }
+    const parentLabel = el.closest ? el.closest("label") : null;
+    if (parentLabel && parentLabel.textContent && parentLabel.textContent.trim()) {
+      return parentLabel.textContent.replace(/\s+/g, " ").trim();
+    }
+    const aria = el.getAttribute("aria-label");
+    if (aria && aria.trim()) return aria.trim();
+    if (el.getAttribute("role") === "radio" && el.textContent && el.textContent.trim()) {
+      return el.textContent.replace(/\s+/g, " ").trim();
+    }
+    if (el.nextSibling && el.nextSibling.textContent && el.nextSibling.textContent.trim()) {
+      return el.nextSibling.textContent.replace(/\s+/g, " ").trim();
+    }
+    if (el.nextElementSibling && el.nextElementSibling.textContent && el.nextElementSibling.textContent.trim()) {
+      return el.nextElementSibling.textContent.replace(/\s+/g, " ").trim();
+    }
+    return String(el.value || "").trim();
+  }
+
+  function getGroupLabelForRadios(radioEls) {
+    const first = radioEls[0];
+    if (!first) return "";
+    const optionTexts = new Set(radioEls.map((r) => normalizeText(getOptionOwnLabel(r))).filter(Boolean));
+
+    const fieldset = first.closest ? first.closest("fieldset") : null;
+    if (fieldset) {
+      const legend = fieldset.querySelector("legend");
+      if (legend && legend.textContent && legend.textContent.trim()) {
+        return legend.textContent.replace(/\s+/g, " ").trim().slice(0, 180);
+      }
+    }
+
+    const radioGroupEl = first.closest ? first.closest('[role="radiogroup"]') : null;
+    if (radioGroupEl) {
+      const aria = radioGroupEl.getAttribute("aria-label");
+      if (aria && aria.trim()) return aria.trim();
+      const labelledBy = radioGroupEl.getAttribute("aria-labelledby");
+      if (labelledBy) {
+        const rootNode = first.getRootNode ? first.getRootNode() : document;
+        const ref = (rootNode.getElementById && rootNode.getElementById(labelledBy)) || document.getElementById(labelledBy);
+        if (ref && ref.textContent) return ref.textContent.replace(/\s+/g, " ").trim().slice(0, 180);
+      }
+    }
+
+    // Walk up ancestors to find the closest container with a heading/label that is NOT one of the radio options
+    let cur = first.parentElement;
+    for (let depth = 0; cur && depth < 6; depth++) {
+      const candidates = cur.querySelectorAll(
+        ":scope > label, :scope > legend, :scope > .label, :scope > .field-label, :scope > .form-label, :scope > .control-label, :scope > p, :scope > span, :scope > div > label, :scope > h3, :scope > h4, :scope > strong"
+      );
+      for (const cand of candidates) {
+        if (radioEls.some((r) => cand.contains(r))) continue;
+        const txt = (cand.textContent || "").replace(/\s+/g, " ").trim();
+        if (!txt || txt.length > 140) continue;
+        if (optionTexts.has(normalizeText(txt))) continue;
+        return txt;
+      }
+      cur = cur.parentElement;
+    }
+
+    return first.getAttribute("name") || "";
+  }
+
   function getLabelText(el) {
     const parts = [];
     const rootNode = el.getRootNode ? el.getRootNode() : document;
@@ -96,29 +229,47 @@
     }
     const parentLabel = el.closest ? el.closest("label") : null;
     if (parentLabel && parentLabel.textContent) {
-      parts.push(parentLabel.textContent.trim());
+      const txt = parentLabel.textContent.trim();
+      if (txt && !parts.includes(txt)) parts.push(txt);
     }
     const ariaLabel = el.getAttribute("aria-label");
-    if (ariaLabel) parts.push(ariaLabel.trim());
+    if (ariaLabel && !parts.includes(ariaLabel.trim())) parts.push(ariaLabel.trim());
 
     const labelledBy = el.getAttribute("aria-labelledby");
     if (labelledBy && rootNode && rootNode.getElementById) {
       const ids = labelledBy.split(/\s+/).filter(Boolean);
       for (const id of ids) {
         const ref = rootNode.getElementById(id) || document.getElementById(id);
-        if (ref && ref.textContent) parts.push(ref.textContent.trim());
+        if (ref && ref.textContent) {
+          const txt = ref.textContent.trim();
+          if (txt && !parts.includes(txt)) parts.push(txt);
+        }
       }
     }
 
     if (parts.length === 0 && el.closest) {
-      const container = el.closest("mat-form-field, .form-group, .field, .ant-form-item, div, td, li, fieldset, section");
+      const container = el.closest(
+        "mat-form-field, .form-group, .form-field, .field, .ant-form-item, .mb-4, .mb-3, fieldset, tr, li, section, div"
+      );
       if (container) {
         const heading = container.querySelector(
-          "label, mat-label, legend, h3, h4, strong, .label, .field-label, .form-label, .ant-form-item-label"
+          "label, mat-label, legend, h3, h4, strong, .label, .field-label, .form-label, .control-label, .ant-form-item-label"
         );
-        if (heading && heading !== el && heading.textContent) {
+        if (heading && heading !== el && !el.contains(heading) && heading.textContent) {
           parts.push(heading.textContent.trim());
         }
+      }
+    }
+
+    // If still empty, check parent's parent (common in split DOB select wrappers and custom dropdown wrappers)
+    if (parts.length === 0 && el.parentElement && el.parentElement.parentElement) {
+      const outer = el.parentElement.parentElement;
+      const heading = outer.querySelector(
+        ":scope > label, :scope > legend, :scope > .label, :scope > .form-label, :scope > .field-label, :scope > span, :scope > p"
+      );
+      if (heading && heading !== el && !heading.contains(el) && heading.textContent) {
+        const txt = heading.textContent.replace(/\s+/g, " ").trim();
+        if (txt && txt.length <= 120) parts.push(txt);
       }
     }
 
@@ -132,7 +283,7 @@
   function getSurroundingText(el) {
     if (!el || !el.closest) return "";
     const container = el.closest(
-      "mat-form-field, .form-group, .field, .question, .ant-form-item, fieldset, tr, li, section, div"
+      "mat-form-field, .form-group, .form-field, .field, .question, .ant-form-item, fieldset, tr, li, section, div"
     );
     if (!container) return "";
     const raw = (container.innerText || container.textContent || "").replace(/\s+/g, " ").trim();
@@ -144,7 +295,6 @@
     const maxLen = el.maxLength && el.maxLength > 0 ? el.maxLength : 0;
     const hay = `${label} ${placeholder} ${surroundingText}`.toLowerCase();
 
-    // Never treat plain address/street/contact textareas as essay prompts
     if (
       /^(street|address|home address|mailing address|postal|residential|permanent address|anschrift|adresse|indirizzo)$/i.test(
         label.trim()
@@ -237,23 +387,58 @@
     if (!el || !el.tagName) return false;
     const tag = el.tagName.toLowerCase();
     if (tag === "select" || tag === "input" || tag === "textarea") return false;
-    if (tag === "mat-select") return true;
+    if (tag === "mat-select" || tag === "ng-select") return true;
     const role = (el.getAttribute("role") || "").toLowerCase();
     if (role === "combobox" || role === "listbox") return true;
+    const hasPopup = (el.getAttribute("aria-haspopup") || "").toLowerCase();
+    if (hasPopup === "listbox") return true;
     const cls = typeof el.className === "string" ? el.className : "";
-    if (/react-select__control|select2-selection|ant-select-selector|p-dropdown|v-select__slot/i.test(cls)) {
+    if (
+      /react-select__control|select2-selection|ant-select-selector|p-dropdown|v-select__slot|vs__dropdown-toggle|ng-select-container|choices__inner|ts-control|ss-main|multiselect__tags/i.test(
+        cls
+      )
+    ) {
       return true;
     }
+    if (tag === "button" && el.getAttribute("aria-expanded") !== null) {
+      const txt = normalizeText(el.textContent || "");
+      if (
+        /^(please\s+select|select|choose|choisir|selectionner|bitte\s+wahlen|seleziona|--\s*please\s+select\s*--)$/.test(
+          txt
+        ) ||
+        el.classList.contains("dropdown-toggle")
+      ) {
+        return true;
+      }
+    }
     return false;
+  }
+
+  function findHiddenBackedSelect(customEl) {
+    if (!customEl || !customEl.parentElement) return null;
+    const container =
+      customEl.closest(".choices, .select2, .form-group, .form-field, .field, div") ||
+      customEl.parentElement;
+    if (!container) return null;
+    const sel = container.querySelector("select");
+    if (sel && sel.options && sel.options.length > 1) return sel;
+    return null;
   }
 
   function scrapeForm(options = {}) {
     const emptyFilesOnly = Boolean(options.emptyFilesOnly);
     const fields = [];
     const fileInputs = [];
+    radioGroupsByUid.clear();
+    checkboxGroupsByUid.clear();
 
     if (!emptyFilesOnly) {
       const fieldEls = querySelectorAllDeep("input, select, textarea, [contenteditable='true']");
+      const radioBuckets = new Map(); // groupKey -> array of radio inputs
+      const radioOrder = [];
+      const checkboxBuckets = new Map(); // groupKey -> array of checkbox inputs
+      const checkboxOrder = [];
+
       for (const el of fieldEls) {
         const tag = el.tagName.toLowerCase();
         const isEditableDiv = el.isContentEditable && tag !== "input" && tag !== "textarea";
@@ -274,11 +459,49 @@
         ) {
           continue;
         }
+
+        // Radios may have visually hidden native inputs wrapped inside styled <label> cards
+        if (type === "radio") {
+          const parentLabel = el.closest ? el.closest("label") : null;
+          const visible = isElementVisible(el) || (parentLabel && isElementVisible(parentLabel));
+          if (!visible) continue;
+          const groupName = el.getAttribute("name") || "";
+          const rootKey = el.form ? `form_${Array.from(document.forms).indexOf(el.form)}` : "doc";
+          const bucketKey = groupName ? `${rootKey}::${groupName}` : `single::${ensureUid(el)}`;
+          if (!radioBuckets.has(bucketKey)) {
+            radioBuckets.set(bucketKey, []);
+            radioOrder.push(bucketKey);
+          }
+          radioBuckets.get(bucketKey).push(el);
+          continue;
+        }
+
+        // Group multi-option checkboxes sharing the same name (e.g. funding sources / languages)
+        if (type === "checkbox") {
+          const parentLabel = el.closest ? el.closest("label") : null;
+          const visible = isElementVisible(el) || (parentLabel && isElementVisible(parentLabel));
+          if (!visible) continue;
+          const groupName = (el.getAttribute("name") || "").replace(/\[\]$/, "");
+          const rootKey = el.form ? `form_${Array.from(document.forms).indexOf(el.form)}` : "doc";
+          const fieldset = el.closest ? el.closest("fieldset") : null;
+          const bucketKey = groupName
+            ? `${rootKey}::cb::${groupName}`
+            : fieldset
+            ? `${rootKey}::cb_fs::${ensureUid(fieldset)}`
+            : `single_cb::${ensureUid(el)}`;
+          if (!checkboxBuckets.has(bucketKey)) {
+            checkboxBuckets.set(bucketKey, []);
+            checkboxOrder.push(bucketKey);
+          }
+          checkboxBuckets.get(bucketKey).push(el);
+          continue;
+        }
+
         if (!isElementVisible(el)) continue;
 
         const uid = ensureUid(el);
         const label = getLabelText(el);
-        const placeholder = el.getAttribute("placeholder") || "";
+        let placeholder = el.getAttribute("placeholder") || "";
         const surroundingText = getSurroundingText(el);
         const maxLength = el.maxLength && el.maxLength > 0 && el.maxLength < 50000 ? el.maxLength : undefined;
         const isEssay = isLikelyEssayPrompt(el, label, placeholder, surroundingText);
@@ -297,37 +520,166 @@
         if (maxLength) desc.maxLength = maxLength;
 
         if (tag === "select") {
-          desc.options = Array.from(el.options || [])
-            .map((opt) => (opt.textContent || opt.value || "").trim())
+          const allOpts = Array.from(el.options || []);
+          if (!desc.placeholder && allOpts.length > 0) {
+            const firstTxt = (allOpts[0].textContent || "").trim();
+            if (isPlaceholderOptionText(firstTxt, allOpts[0].value)) {
+              desc.placeholder = firstTxt;
+            }
+          }
+          // Include up to 320 options so full country/nationality lists (200-260 items) are NEVER truncated!
+          desc.options = allOpts
+            .map((opt) => (opt.textContent || opt.value || "").replace(/\s+/g, " ").trim())
             .filter(Boolean)
-            .slice(0, 120);
+            .slice(0, 320);
         }
 
         fields.push(desc);
       }
 
-      // Custom framework dropdowns (Angular Material, React-Select, Select2, Ant Design, ARIA comboboxes)
+      // Emit grouped native radio buttons as clean radio-group descriptors
+      for (const bucketKey of radioOrder) {
+        const groupEls = radioBuckets.get(bucketKey) || [];
+        if (groupEls.length === 0) continue;
+        const firstEl = groupEls[0];
+        const groupUid = ensureUid(firstEl);
+        const groupLabel = getGroupLabelForRadios(groupEls);
+        const groupOptions = groupEls.map((r) => ({
+          el: r,
+          label: getOptionOwnLabel(r),
+          value: String(r.value || ""),
+        }));
+        radioGroupsByUid.set(groupUid, groupOptions);
+
+        fields.push({
+          uid: groupUid,
+          label: groupLabel || groupOptions.map((o) => o.label).join(" / "),
+          name: firstEl.getAttribute("name") || "",
+          id: firstEl.id || "",
+          placeholder: "",
+          type: "radio-group",
+          options: groupOptions.map((o) => o.label || o.value).filter(Boolean),
+          required: groupEls.some((r) => Boolean(r.required || r.getAttribute("aria-required") === "true")),
+          isEssay: false,
+          surroundingText: getSurroundingText(firstEl) || undefined,
+        });
+      }
+
+      // Emit checkbox groups (2+ checkboxes in a question) or single checkboxes
+      for (const bucketKey of checkboxOrder) {
+        const groupEls = checkboxBuckets.get(bucketKey) || [];
+        if (groupEls.length === 0) continue;
+        if (groupEls.length === 1) {
+          const el = groupEls[0];
+          const uid = ensureUid(el);
+          fields.push({
+            uid,
+            label: getOptionOwnLabel(el) || getLabelText(el),
+            name: el.getAttribute("name") || "",
+            id: el.id || "",
+            placeholder: "",
+            type: "checkbox",
+            required: Boolean(el.required || el.getAttribute("aria-required") === "true"),
+            isEssay: false,
+            surroundingText: getSurroundingText(el) || undefined,
+          });
+          continue;
+        }
+
+        const firstEl = groupEls[0];
+        const groupUid = ensureUid(firstEl);
+        const groupLabel = getGroupLabelForRadios(groupEls);
+        const groupOptions = groupEls.map((cb) => ({
+          el: cb,
+          label: getOptionOwnLabel(cb),
+          value: String(cb.value || ""),
+        }));
+        checkboxGroupsByUid.set(groupUid, groupOptions);
+
+        fields.push({
+          uid: groupUid,
+          label: groupLabel || groupOptions.map((o) => o.label).join(" / "),
+          name: firstEl.getAttribute("name") || "",
+          id: firstEl.id || "",
+          placeholder: "",
+          type: "checkbox-group",
+          options: groupOptions.map((o) => o.label || o.value).filter(Boolean),
+          required: groupEls.some((r) => Boolean(r.required || r.getAttribute("aria-required") === "true")),
+          isEssay: false,
+          surroundingText: getSurroundingText(firstEl) || undefined,
+        });
+      }
+
+      // Also detect ARIA [role="radiogroup"] with custom [role="radio"] buttons (e.g., HeadlessUI / Radix / PrimeVue / Angular)
+      const ariaRadioGroups = querySelectorAllDeep('[role="radiogroup"]');
+      for (const grp of ariaRadioGroups) {
+        if (!isElementVisible(grp)) continue;
+        if (grp.querySelector('input[type="radio"]')) continue; // Already handled above
+        const items = Array.from(grp.querySelectorAll('[role="radio"]')).filter((item) => isElementVisible(item));
+        if (items.length === 0) continue;
+        const groupUid = ensureUid(grp);
+        const groupLabel = getGroupLabelForRadios(items) || getLabelText(grp);
+        const groupOptions = items.map((item) => ({
+          el: item,
+          label: getOptionOwnLabel(item),
+          value: String(item.getAttribute("data-value") || item.getAttribute("value") || item.textContent || "").trim(),
+        }));
+        radioGroupsByUid.set(groupUid, groupOptions);
+
+        fields.push({
+          uid: groupUid,
+          label: groupLabel || groupOptions.map((o) => o.label).join(" / "),
+          name: grp.getAttribute("name") || grp.id || "",
+          id: grp.id || "",
+          placeholder: "",
+          type: "radio-group",
+          options: groupOptions.map((o) => o.label || o.value).filter(Boolean),
+          required: grp.getAttribute("aria-required") === "true",
+          isEssay: false,
+          surroundingText: getSurroundingText(grp) || undefined,
+        });
+      }
+
+      // Custom framework dropdowns (Angular Material, React-Select, Select2, Ant Design, Vue-Select, Choices, TomSelect, PrimeVue, ARIA comboboxes)
       const customSelects = querySelectorAllDeep(
-        'mat-select, [role="combobox"], .react-select__control, .select2-selection, .ant-select-selector'
+        'mat-select, ng-select, [role="combobox"], [aria-haspopup="listbox"], .react-select__control, .select2-selection, .ant-select-selector, .p-dropdown, .vs__dropdown-toggle, .choices__inner, .ts-control, .multiselect__tags, button[aria-expanded]'
       );
+      const seenCustom = new Set();
       for (const el of customSelects) {
+        if (seenCustom.has(el)) continue;
         if (!isCustomDropdownElement(el) || !isElementVisible(el)) continue;
         if (el.getAttribute("aria-disabled") === "true") continue;
-        // Skip if this element already contains a scraped native select or input
-        const innerInput = el.querySelector && el.querySelector('input[type="text"], input:not([type])');
-        if (innerInput && innerInput.getAttribute("data-unihelp-uid")) continue;
+        // Skip nested comboboxes if parent wrapper already scraped
+        if (el.closest && Array.from(seenCustom).some((prev) => prev.contains(el) || el.contains(prev))) {
+          continue;
+        }
+        // Skip if this element wraps a visible already-scraped text input that isn't a combobox search
+        const innerNativeSelect = el.querySelector && el.querySelector("select");
+        if (innerNativeSelect && isElementVisible(innerNativeSelect)) continue;
 
+        seenCustom.add(el);
         const uid = ensureUid(el);
         const label = getLabelText(el);
         const surroundingText = getSurroundingText(el);
+        const backedSelect = findHiddenBackedSelect(el);
+        const backedOptions = backedSelect
+          ? Array.from(backedSelect.options || [])
+              .map((opt) => (opt.textContent || opt.value || "").replace(/\s+/g, " ").trim())
+              .filter(Boolean)
+              .slice(0, 320)
+          : undefined;
+
         fields.push({
           uid,
           label,
-          name: el.getAttribute("name") || el.getAttribute("formcontrolname") || "",
-          id: el.id || "",
-          placeholder: el.getAttribute("placeholder") || el.textContent?.trim().slice(0, 60) || "",
+          name: el.getAttribute("name") || el.getAttribute("formcontrolname") || (backedSelect && backedSelect.name) || "",
+          id: el.id || (backedSelect && backedSelect.id) || "",
+          placeholder: el.getAttribute("placeholder") || (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60) || "",
           type: "custom-select",
-          required: el.getAttribute("aria-required") === "true",
+          options: backedOptions && backedOptions.length > 0 ? backedOptions : undefined,
+          required:
+            el.getAttribute("aria-required") === "true" ||
+            Boolean(backedSelect && backedSelect.required),
           isCustomSelect: true,
           isEssay: false,
           surroundingText: surroundingText || undefined,
@@ -335,18 +687,85 @@
       }
     }
 
-    const fileEls = querySelectorAllDeep('input[type="file"]');
+    const DROPZONE_BOILERPLATE_RE =
+      /^(drag\s+and\s+drop.*|click\s+to\s+upload.*|drop\s+files?.*|choose\s+files?.*|browse.*|select\s+files?.*|allowed\s+format.*|maximum\s+\d+.*|cloud_upload|highlight_off|check_circle|error_outline|upload_file|attach_file|file_upload|delete|remove)$/i;
+
+    function extractFileCardContext(slotEl, allSlots) {
+      let bestCard = slotEl.parentElement || slotEl;
+      let cur = slotEl.parentElement;
+      for (let depth = 0; cur && cur !== document.body && depth < 7; depth++) {
+        const containedSlots = allSlots.filter((other) => cur.contains(other));
+        if (containedSlots.length > 1) break;
+        bestCard = cur;
+        // Stop once we have a card with meaningful heading text beyond dropzone boilerplate
+        const txt = (cur.innerText || cur.textContent || "").trim();
+        const meaningfulLines = txt
+          .split(/\n+/)
+          .map((l) => l.replace(/\s+/g, " ").trim())
+          .filter((l) => l.length >= 2 && !DROPZONE_BOILERPLATE_RE.test(l));
+        if (meaningfulLines.length >= 1 && txt.length >= 18) {
+          // Allow one more parent step if this level only has helper text and no heading
+          const hasHeading = cur.querySelector("h1, h2, h3, h4, h5, label, strong, .title, [class*='title' i], [class*='label' i]");
+          if (hasHeading) break;
+        }
+        cur = cur.parentElement;
+      }
+
+      const rawText = (bestCard.innerText || bestCard.textContent || "").trim();
+      const lines = rawText
+        .split(/\n+/)
+        .map((l) => l.replace(/\s+/g, " ").trim())
+        .filter((l) => l.length >= 2 && !DROPZONE_BOILERPLATE_RE.test(l));
+
+      let label = getLabelText(slotEl);
+      if (!label || DROPZONE_BOILERPLATE_RE.test(label)) {
+        const headingEl = bestCard.querySelector(
+          "h2, h3, h4, h5, label, strong, .title, [class*='doc-title' i], [class*='document-title' i], [class*='field-label' i], [class*='label' i]"
+        );
+        const hTxt = headingEl ? (headingEl.textContent || "").replace(/\s+/g, " ").trim() : "";
+        if (hTxt && !DROPZONE_BOILERPLATE_RE.test(hTxt) && hTxt.length <= 160) {
+          label = hTxt;
+        } else if (lines.length > 0) {
+          label = lines[0].slice(0, 160);
+        }
+      }
+
+      const surroundingText = lines.join(" — ").slice(0, 460);
+      return {
+        label: (label || "").slice(0, 200),
+        surroundingText: surroundingText || getSurroundingText(slotEl) || undefined,
+      };
+    }
+
+    const fileEls = querySelectorAllDeep('input[type="file"]').filter((el) => !el.disabled);
+
+    // Also detect custom drag-and-drop upload zones that do NOT contain an <input type="file">
+    const dropzoneCandidates = querySelectorAllDeep(
+      '[class*="dropzone" i], [class*="drop-zone" i], [class*="file-drop" i], [class*="upload-area" i], [class*="upload-box" i], [data-dropzone], ngx-dropzone, mat-file-upload'
+    ).filter((dz) => {
+      if (!isElementVisible(dz)) return false;
+      if (dz.querySelector && dz.querySelector('input[type="file"]')) return false;
+      return true;
+    });
+
+    // Deduplicate nested dropzones
+    const standaloneDropzones = dropzoneCandidates.filter(
+      (dz) => !dropzoneCandidates.some((other) => other !== dz && dz.contains(other))
+    );
+
+    const allUploadSlots = [...fileEls, ...standaloneDropzones];
+
     for (const el of fileEls) {
-      if (el.disabled) continue;
       const hasFile = Boolean(el.files && el.files.length > 0);
       if (emptyFilesOnly && hasFile) {
         continue;
       }
       const uid = ensureUid(el);
       const currentFile = hasFile ? el.files[0] : null;
+      const ctx = extractFileCardContext(el, allUploadSlots);
       fileInputs.push({
         uid,
-        label: getLabelText(el),
+        label: ctx.label,
         name: el.getAttribute("name") || "",
         id: el.id || "",
         accept: el.getAttribute("accept") || "",
@@ -354,7 +773,25 @@
         hasFile,
         currentFileName: currentFile ? currentFile.name : "",
         currentFileSizeBytes: currentFile ? currentFile.size : 0,
-        surroundingText: getSurroundingText(el) || undefined,
+        surroundingText: ctx.surroundingText,
+      });
+    }
+
+    for (const dz of standaloneDropzones) {
+      const uid = ensureUid(dz);
+      dz.setAttribute("data-unihelp-dropzone", "true");
+      const ctx = extractFileCardContext(dz, allUploadSlots);
+      fileInputs.push({
+        uid,
+        label: ctx.label,
+        name: dz.getAttribute("name") || "",
+        id: dz.id || "",
+        accept: dz.getAttribute("accept") || "",
+        required: false,
+        hasFile: false,
+        currentFileName: "",
+        currentFileSizeBytes: 0,
+        surroundingText: ctx.surroundingText,
       });
     }
 
@@ -427,7 +864,12 @@
       el.dispatchEvent(new Event("change", { bubbles: true }));
       return;
     }
-    const proto = tag === "textarea" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    const proto =
+      tag === "textarea"
+        ? window.HTMLTextAreaElement.prototype
+        : tag === "select"
+        ? window.HTMLSelectElement.prototype
+        : window.HTMLInputElement.prototype;
     const nativeSetter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
     if (nativeSetter) {
       nativeSetter.call(el, value);
@@ -443,12 +885,138 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  async function selectCustomDropdownOption(el, targetValue) {
-    const wanted = String(targetValue || "").toLowerCase().trim();
-    if (!wanted) return false;
+  function findBestOptionFromList(items, targetValue, getText, getVal) {
+    const rawWanted = String(targetValue || "").trim();
+    const wantedNorm = normalizeText(rawWanted);
+    if (!wantedNorm) return null;
+
+    const isPureInt = /^\d+$/.test(rawWanted);
+    const wantedInt = isPureInt ? parseInt(rawWanted, 10) : NaN;
+    const wantedMonthIdx = getMonthIndex(wantedNorm);
+
+    // 1. Exact text match
+    for (const item of items) {
+      const txtNorm = normalizeText(getText(item));
+      if (txtNorm && txtNorm === wantedNorm) return item;
+    }
+
+    // 2. Exact value match
+    if (getVal) {
+      for (const item of items) {
+        const valNorm = normalizeText(getVal(item));
+        if (valNorm && valNorm === wantedNorm) return item;
+      }
+    }
+
+    // 3. Pure integer numeric match (fixes "05" <-> "5", "01" <-> "1" for Day/Month/Year dropdowns)
+    if (isPureInt && !Number.isNaN(wantedInt)) {
+      for (const item of items) {
+        const txt = String(getText(item) || "").trim();
+        const val = getVal ? String(getVal(item) || "").trim() : "";
+        if (/^\d+$/.test(txt) && parseInt(txt, 10) === wantedInt) return item;
+        if (/^\d+$/.test(val) && parseInt(val, 10) === wantedInt) return item;
+      }
+    }
+
+    // 4. Month number <-> Month name match (e.g. "10" <-> "October" / "Octobre" / "Oktober")
+    if (wantedMonthIdx !== -1) {
+      for (const item of items) {
+        const txtNorm = normalizeText(getText(item));
+        const valNorm = getVal ? normalizeText(getVal(item)) : "";
+        if (getMonthIndex(txtNorm) === wantedMonthIdx || getMonthIndex(valNorm) === wantedMonthIdx) {
+          return item;
+        }
+      }
+    }
+
+    // 5. Synonym match (Gender / Civility / Yes-No)
+    const synGroup = findRadioSynonymGroup(wantedNorm);
+    if (synGroup) {
+      for (const item of items) {
+        const txtNorm = normalizeText(getText(item));
+        const valNorm = getVal ? normalizeText(getVal(item)) : "";
+        if (synGroup.includes(txtNorm) || synGroup.includes(valNorm)) return item;
+      }
+    }
+
+    // 6. Starts-with match (skip pure integers so "1" never matches "10" or "1990")
+    if (!isPureInt && wantedNorm.length >= 2) {
+      const startsMatches = items.filter((item) => {
+        const txtNorm = normalizeText(getText(item));
+        return txtNorm && (txtNorm.startsWith(wantedNorm + " ") || txtNorm.startsWith(wantedNorm + "(") || txtNorm.startsWith(wantedNorm));
+      });
+      if (startsMatches.length > 0) {
+        startsMatches.sort((a, b) => normalizeText(getText(a)).length - normalizeText(getText(b)).length);
+        return startsMatches[0];
+      }
+    }
+
+    // 7. Shortest contains match (non-numeric strings >= 3 chars)
+    if (!isPureInt && wantedNorm.length >= 3) {
+      const containsMatches = items.filter((item) => {
+        const txtNorm = normalizeText(getText(item));
+        if (!txtNorm || isPlaceholderOptionText(txtNorm, getVal ? getVal(item) : "")) return false;
+        return txtNorm.includes(wantedNorm) || (txtNorm.length >= 4 && wantedNorm.includes(txtNorm));
+      });
+      if (containsMatches.length > 0) {
+        containsMatches.sort((a, b) => normalizeText(getText(a)).length - normalizeText(getText(b)).length);
+        return containsMatches[0];
+      }
+    }
+
+    return null;
+  }
+
+  function fireClickSequence(el) {
     try {
+      el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
       el.click();
-      await sleep(160);
+    } catch {
+      try {
+        el.click();
+      } catch {}
+    }
+  }
+
+  async function selectCustomDropdownOption(el, targetValue) {
+    const rawWanted = String(targetValue || "").trim();
+    if (!rawWanted) return false;
+    try {
+      // If backed by a hidden native <select>, try direct custom UI interaction first, then fallback to native select
+      const backedSelect = findHiddenBackedSelect(el);
+
+      fireClickSequence(el);
+      if (el.focus) el.focus();
+      await sleep(180);
+
+      // Look for a searchable filter input inside the dropdown or newly opened popover
+      const searchSelectors = [
+        ".select2-search__field",
+        ".choices__input--cloned",
+        ".vs__search",
+        ".p-dropdown-filter",
+        ".ant-select-selection-search-input",
+        ".ng-input input",
+        ".ts-control input",
+        'input[type="search"]',
+      ].join(", ");
+
+      const searchInput =
+        (el.querySelector && el.querySelector('input:not([type="hidden"])')) ||
+        querySelectorAllDeep(searchSelectors).find((inp) => isElementVisible(inp)) ||
+        (document.activeElement &&
+        document.activeElement.tagName &&
+        document.activeElement.tagName.toLowerCase() === "input" &&
+        isElementVisible(document.activeElement)
+          ? document.activeElement
+          : null);
+
+      if (searchInput && searchInput !== el) {
+        setNativeValue(searchInput, rawWanted);
+        await sleep(220);
+      }
+
       const optionSelectors = [
         '[role="option"]',
         "mat-option",
@@ -457,23 +1025,50 @@
         ".react-select__option",
         ".p-dropdown-item",
         ".v-list-item",
+        ".vs__dropdown-option",
+        ".ng-option",
+        ".choices__item--choice",
+        ".ts-dropdown .option",
+        ".multiselect__option",
+        ".dropdown-item",
+        "li[data-value]",
       ].join(", ");
-      const options = querySelectorAllDeep(optionSelectors).filter((opt) => isElementVisible(opt));
-      const exact = options.find((opt) => (opt.textContent || "").toLowerCase().trim() === wanted);
-      const partial =
-        exact ||
-        options.find((opt) => {
-          const txt = (opt.textContent || "").toLowerCase().trim();
-          return txt.includes(wanted) || (txt.length > 2 && wanted.includes(txt));
-        });
-      if (partial) {
-        partial.click();
+
+      const visibleOptions = querySelectorAllDeep(optionSelectors).filter((opt) => isElementVisible(opt));
+      const matched = findBestOptionFromList(
+        visibleOptions,
+        rawWanted,
+        (opt) => (opt.textContent || "").replace(/\s+/g, " ").trim(),
+        (opt) => opt.getAttribute("data-value") || opt.getAttribute("value") || ""
+      );
+
+      if (matched) {
+        fireClickSequence(matched);
         el.style.outline = "2px solid #1E3A8A";
         el.style.outlineOffset = "1px";
         return true;
       }
+
       // Close open dropdown gracefully
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+      // Fallback: if this custom dropdown wraps a hidden native <select>, set it directly
+      if (backedSelect) {
+        const opt = findBestOptionFromList(
+          Array.from(backedSelect.options || []),
+          rawWanted,
+          (o) => (o.textContent || "").replace(/\s+/g, " ").trim(),
+          (o) => o.value || ""
+        );
+        if (opt) {
+          opt.selected = true;
+          backedSelect.selectedIndex = opt.index;
+          setNativeValue(backedSelect, opt.value);
+          el.style.outline = "2px solid #1E3A8A";
+          el.style.outlineOffset = "1px";
+          return true;
+        }
+      }
       return false;
     } catch {
       return false;
@@ -492,18 +1087,152 @@
     }
   }
 
+  function applyConfidenceStyle(el, mapping) {
+    if (!el) return;
+    const isInferred = mapping && mapping.confidence === "medium";
+    if (isInferred) {
+      el.style.outline = "2px solid #D97706";
+      el.style.outlineOffset = "1px";
+      el.dataset.unihelpOrigTitle = el.title || "";
+      el.title = mapping.reason
+        ? `UniHelp AI inferred (please verify): ${mapping.reason}`
+        : "UniHelp AI inferred from student profile — please verify";
+    } else {
+      el.style.outline = "2px solid #1E3A8A";
+      el.style.outlineOffset = "1px";
+    }
+  }
+
+  function selectRadioGroupOption(groupUid, mapping, protectEditedFields) {
+    const groupOptions = radioGroupsByUid.get(groupUid);
+    if (!groupOptions || groupOptions.length === 0) return { filled: false, skipped: false };
+
+    if (protectEditedFields) {
+      const alreadyChecked = groupOptions.some(
+        (o) => Boolean(o.el.checked) || o.el.getAttribute("aria-checked") === "true"
+      );
+      if (alreadyChecked) return { filled: false, skipped: true };
+    }
+
+    const match = findBestOptionFromList(
+      groupOptions,
+      mapping.value,
+      (o) => o.label,
+      (o) => o.value
+    );
+    if (!match) return { filled: false, skipped: false };
+
+    const el = match.el;
+    const isNativeRadio = el.tagName.toLowerCase() === "input" && el.type === "radio";
+
+    for (const opt of groupOptions) {
+      const optUid = ensureUid(opt.el);
+      snapshotElementBeforeFill(optUid, opt.el);
+    }
+
+    if (isNativeRadio) {
+      const parentLabel = el.closest ? el.closest("label") : null;
+      if (parentLabel && !isElementVisible(el)) {
+        fireClickSequence(parentLabel);
+      } else {
+        fireClickSequence(el);
+      }
+      if (!el.checked) {
+        el.checked = true;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      applyConfidenceStyle(parentLabel || el, mapping);
+    } else {
+      fireClickSequence(el);
+      applyConfidenceStyle(el, mapping);
+    }
+    return { filled: true, skipped: false };
+  }
+
+  function selectCheckboxGroupOptions(groupUid, mapping, protectEditedFields) {
+    const groupOptions = checkboxGroupsByUid.get(groupUid);
+    if (!groupOptions || groupOptions.length === 0) return { filled: false, skipped: false };
+
+    if (protectEditedFields) {
+      const alreadyChecked = groupOptions.some((o) => Boolean(o.el.checked));
+      if (alreadyChecked) return { filled: false, skipped: true };
+    }
+
+    const wantedParts = String(mapping.value || "")
+      .split(/\s*\|\|\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (wantedParts.length === 0) return { filled: false, skipped: false };
+
+    let tickedAny = false;
+    for (const part of wantedParts) {
+      const match = findBestOptionFromList(
+        groupOptions,
+        part,
+        (o) => o.label,
+        (o) => o.value
+      );
+      if (!match) continue;
+      const el = match.el;
+      snapshotElementBeforeFill(ensureUid(el), el);
+      if (!el.checked) {
+        const parentLabel = el.closest ? el.closest("label") : null;
+        if (parentLabel && !isElementVisible(el)) {
+          fireClickSequence(parentLabel);
+        } else {
+          fireClickSequence(el);
+        }
+        if (!el.checked) {
+          el.checked = true;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+      applyConfidenceStyle((el.closest && el.closest("label")) || el, mapping);
+      tickedAny = true;
+    }
+
+    return { filled: tickedAny, skipped: false };
+  }
+
   async function applyFieldMappings(fieldMappings, options = {}) {
     const protectEditedFields = Boolean(options.protectEditedFields);
     let filledCount = 0;
     let skippedProtected = 0;
+    let inferredCount = 0;
 
     for (const mapping of fieldMappings || []) {
+      const isInferred = mapping.confidence === "medium";
+
+      // Handle grouped radio buttons (native radio groups & ARIA radiogroups)
+      if (radioGroupsByUid.has(mapping.uid)) {
+        const res = selectRadioGroupOption(mapping.uid, mapping, protectEditedFields);
+        if (res.skipped) skippedProtected += 1;
+        else if (res.filled) {
+          filledCount += 1;
+          if (isInferred) inferredCount += 1;
+        }
+        continue;
+      }
+
+      // Handle multi-option checkbox groups
+      if (checkboxGroupsByUid.has(mapping.uid)) {
+        const res = selectCheckboxGroupOptions(mapping.uid, mapping, protectEditedFields);
+        if (res.skipped) skippedProtected += 1;
+        else if (res.filled) {
+          filledCount += 1;
+          if (isInferred) inferredCount += 1;
+        }
+        continue;
+      }
+
       const el = findElementByUid(mapping.uid);
       if (!el) continue;
 
       const tag = el.tagName.toLowerCase();
 
-      // Protect manually edited or already populated text inputs when toggle is ON
+      // Protect manually edited or already populated inputs when toggle is ON
       if (protectEditedFields) {
         if (userEditedUids.has(mapping.uid)) {
           skippedProtected += 1;
@@ -515,50 +1244,73 @@
             continue;
           }
         }
+        if (tag === "select" && el.selectedIndex > 0) {
+          const curOpt = el.options[el.selectedIndex];
+          if (curOpt && !isPlaceholderOptionText(curOpt.textContent || "", curOpt.value)) {
+            skippedProtected += 1;
+            continue;
+          }
+        }
       }
 
       if (isCustomDropdownElement(el)) {
         const ok = await selectCustomDropdownOption(el, mapping.value);
-        if (ok) filledCount += 1;
+        if (ok) {
+          applyConfidenceStyle(el, mapping);
+          filledCount += 1;
+          if (isInferred) inferredCount += 1;
+        }
         continue;
       }
 
       snapshotElementBeforeFill(mapping.uid, el);
 
       if (tag === "select") {
-        const wanted = String(mapping.value || "").toLowerCase().trim();
-        const option = Array.from(el.options || []).find(
-          (o) =>
-            (o.textContent || "").toLowerCase().trim() === wanted ||
-            (o.value || "").toLowerCase().trim() === wanted ||
-            (o.textContent || "").toLowerCase().includes(wanted)
+        const allOptions = Array.from(el.options || []).filter((o) => !o.disabled);
+        const option = findBestOptionFromList(
+          allOptions,
+          mapping.value,
+          (o) => (o.textContent || "").replace(/\s+/g, " ").trim(),
+          (o) => o.value || ""
         );
         if (option) {
-          el.value = option.value;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-          el.style.outline = "2px solid #1E3A8A";
-          el.style.outlineOffset = "1px";
+          option.selected = true;
+          el.selectedIndex = option.index;
+          setNativeValue(el, option.value);
+          applyConfidenceStyle(el, mapping);
           filledCount += 1;
+          if (isInferred) inferredCount += 1;
         }
       } else if (el.type === "checkbox" || el.type === "radio") {
-        const truthy = ["true", "yes", "1", "checked", String(el.value || "").toLowerCase()].includes(
-          String(mapping.value || "").toLowerCase().trim()
-        );
-        if (truthy) {
-          el.checked = true;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
+        const valNorm = normalizeText(mapping.value);
+        const labelNorm = normalizeText(getOptionOwnLabel(el));
+        const elValNorm = normalizeText(el.value);
+        const synGroup = findRadioSynonymGroup(valNorm);
+        const shouldCheck =
+          ["true", "yes", "1", "checked", "on"].includes(valNorm) ||
+          (labelNorm && valNorm === labelNorm) ||
+          (elValNorm && valNorm === elValNorm) ||
+          Boolean(synGroup && (synGroup.includes(labelNorm) || synGroup.includes(elValNorm)));
+
+        if (shouldCheck) {
+          fireClickSequence(el);
+          if (!el.checked) {
+            el.checked = true;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          applyConfidenceStyle((el.closest && el.closest("label")) || el, mapping);
           filledCount += 1;
+          if (isInferred) inferredCount += 1;
         }
       } else {
         setNativeValue(el, String(mapping.value || ""));
-        el.style.outline = "2px solid #1E3A8A";
-        el.style.outlineOffset = "1px";
+        applyConfidenceStyle(el, mapping);
         filledCount += 1;
+        if (isInferred) inferredCount += 1;
       }
     }
-    return { filledCount, skippedProtected, canUndo: preFillSnapshots.size > 0 };
+    return { filledCount, skippedProtected, inferredCount, canUndo: preFillSnapshots.size > 0 };
   }
 
   function undoAutoFill() {
@@ -570,6 +1322,11 @@
         el.checked = Boolean(snap.value);
         el.dispatchEvent(new Event("input", { bubbles: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
+        const parentLabel = el.closest ? el.closest("label") : null;
+        if (parentLabel) {
+          parentLabel.style.outline = "";
+          parentLabel.style.outlineOffset = "";
+        }
       } else if (snap.kind === "text") {
         el.textContent = snap.value;
         el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -598,6 +1355,27 @@
     return { ok: true };
   }
 
+  function dispatchDropFile(dropTarget, dt) {
+    for (const eventName of ["dragenter", "dragover", "drop"]) {
+      let evt;
+      try {
+        evt = new DragEvent(eventName, {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt,
+        });
+      } catch {
+        evt = new Event(eventName, { bubbles: true, cancelable: true });
+      }
+      try {
+        if (!evt.dataTransfer || evt.dataTransfer.files.length === 0) {
+          Object.defineProperty(evt, "dataTransfer", { value: dt });
+        }
+      } catch {}
+      dropTarget.dispatchEvent(evt);
+    }
+  }
+
   function attachSingleFileToInput(fileEl, item) {
     const binary = atob(item.base64Data);
     const bytes = new Uint8Array(binary.length);
@@ -609,9 +1387,23 @@
     });
     const dt = new DataTransfer();
     dt.items.add(file);
-    fileEl.files = dt.files;
-    fileEl.dispatchEvent(new Event("input", { bubbles: true }));
-    fileEl.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const isNativeFileInput = fileEl.tagName && fileEl.tagName.toLowerCase() === "input" && fileEl.type === "file";
+    if (isNativeFileInput) {
+      fileEl.files = dt.files;
+      fileEl.dispatchEvent(new Event("input", { bubbles: true }));
+      fileEl.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      const nestedInput = fileEl.querySelector ? fileEl.querySelector('input[type="file"]') : null;
+      if (nestedInput) {
+        nestedInput.files = dt.files;
+        nestedInput.dispatchEvent(new Event("input", { bubbles: true }));
+        nestedInput.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        dispatchDropFile(fileEl, dt);
+      }
+    }
+
     clearMissingHighlight(fileEl);
     const target = findHighlightTarget(fileEl);
     if (target) {
@@ -621,12 +1413,18 @@
     return bytes.length;
   }
 
+  function isUploadTarget(el) {
+    if (!el) return false;
+    if (el.tagName && el.tagName.toLowerCase() === "input" && el.type === "file") return true;
+    return el.getAttribute && el.getAttribute("data-unihelp-dropzone") === "true";
+  }
+
   function attachFiles(attachments, emptyOnly = false) {
     let attachedCount = 0;
     const attachedMeta = [];
     for (const item of attachments || []) {
       const fileEl = findElementByUid(item.uid);
-      if (!fileEl || fileEl.type !== "file") continue;
+      if (!isUploadTarget(fileEl)) continue;
       if (emptyOnly && fileEl.files && fileEl.files.length > 0) continue;
 
       try {
@@ -642,7 +1440,7 @@
 
   function attachManualFile(item) {
     const fileEl = findElementByUid(item?.uid);
-    if (!fileEl || fileEl.type !== "file") {
+    if (!isUploadTarget(fileEl)) {
       return { ok: false, error: "File upload slot not found on page." };
     }
     try {
@@ -715,7 +1513,7 @@
     async applyAutoFill(payload) {
       const p = payload || {};
       const fieldResult = p.skipFields
-        ? { filledCount: 0, skippedProtected: 0, canUndo: preFillSnapshots.size > 0 }
+        ? { filledCount: 0, skippedProtected: 0, inferredCount: 0, canUndo: preFillSnapshots.size > 0 }
         : await applyFieldMappings(p.fieldMappings || [], {
             protectEditedFields: Boolean(p.protectEditedFields),
           });
@@ -725,6 +1523,7 @@
         ok: true,
         filledCount: fieldResult.filledCount,
         skippedProtected: fieldResult.skippedProtected,
+        inferredCount: fieldResult.inferredCount || 0,
         canUndo: fieldResult.canUndo,
         attachedCount: fileResult.attachedCount,
         attachedMeta: fileResult.attachedMeta,

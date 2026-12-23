@@ -29,6 +29,8 @@ services:
       DATABASE_URL: postgresql://uni_help_user:${DB_PASSWORD:-unihelp_secure_pass_2026}@postgres:5432/uni_help
       JWT_SECRET: ${JWT_SECRET:-change_this_to_a_long_random_jwt_secret_in_prod}
       CORS_ORIGIN: ${CORS_ORIGIN:-https://unihelpconsultants.com}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_VAULT_MODEL: ${GEMINI_VAULT_MODEL:-gemini-3.5-flash-lite}
     volumes:
       - vault_data:/app/data
     depends_on:

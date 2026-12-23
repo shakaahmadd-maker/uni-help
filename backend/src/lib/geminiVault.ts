@@ -29,6 +29,27 @@ function getModelName(): string {
   return envModel || DEFAULT_VAULT_MODEL;
 }
 
+function getLowCostGenerationConfig(model: string): { thinking_level: "minimal" | "low" } {
+  const normalized = model.trim().toLowerCase();
+  if (normalized === "gemini-3.5-flash-lite" || normalized === "gemini-helium") {
+    return { thinking_level: "minimal" };
+  }
+  return { thinking_level: "low" };
+}
+
+function compactProfileForPrompt(
+  profile?: Partial<ExtractedStudentProfile>
+): Record<string, string> {
+  if (!profile) return {};
+  const compact: Record<string, string> = {};
+  for (const [key, val] of Object.entries(profile)) {
+    if (typeof val === "string" && val.trim().length > 0) {
+      compact[key] = val.trim();
+    }
+  }
+  return compact;
+}
+
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
   let lastErr: any;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -163,9 +184,11 @@ export async function extractStudentProfileWithGemini(
     }
   }
 
-  const existingHint = existingProfile
-    ? `\nExisting known fields (preserve if not contradicted by official documents, override with authoritative passport/transcript values when found):\n${JSON.stringify(existingProfile)}`
-    : "";
+  const compactedExisting = compactProfileForPrompt(existingProfile);
+  const existingHint =
+    Object.keys(compactedExisting).length > 0
+      ? `\nExisting known fields (preserve if not contradicted by official documents, override with authoritative passport/transcript values when found):\n${JSON.stringify(compactedExisting)}`
+      : "";
 
   inputBlocks.push({
     type: "text",
@@ -186,6 +209,7 @@ Rules:
         "You are an expert international university admissions document extraction engine for Uni Help Consultants. Return strictly valid JSON matching the schema with accurate values extracted directly from the student's uploaded documents.",
       input: inputBlocks,
       store: false,
+      generation_config: getLowCostGenerationConfig(model),
       response_format: {
         type: "text",
         mime_type: "application/json",
@@ -261,6 +285,7 @@ export interface FormMapResult {
     value: string;
     confidence: "high" | "medium";
     englishLabel?: string;
+    reason?: string;
   }>;
   essayDrafts: EssayDraftEntry[];
   fileMappings: Array<{
@@ -297,6 +322,11 @@ const FORM_MAPPING_SCHEMA = {
           englishLabel: {
             type: "string",
             description: "Short English translation of the field label if the portal is non-English.",
+          },
+          reason: {
+            type: "string",
+            description:
+              "Short counselor-facing rationale when confidence is 'medium' (e.g. 'Recent graduate with no ongoing employment' or 'Bank statement in vault; self-funded').",
           },
         },
         required: ["uid", "value", "confidence"],
@@ -382,7 +412,7 @@ function inferSuggestedDocTypeFromLabel(input: FileInputDescriptor): string {
     return "TRANSCRIPT";
   if (/degree|diploma|urkunde|abschlusszeugnis|laurea|dipl[oô]me|bachelor|graduation\s*cert/.test(hay))
     return "DEGREE";
-  if (/ielts|toefl|pte|duolingo|english|sprachnachweis|language\s*prof|testdaf|goethe|certificat\s*de\s*langue/.test(hay))
+  if (/ielts|toefl|pte|duolingo|english|sprachnachweis|language\s*(prof|test|cert|result|level|score|diploma)|testdaf|goethe|certificat\s*de\s*langue/.test(hay))
     return "IELTS";
   if (/\bcv\b|resume|curriculum\s*vitae|lebenslauf/.test(hay)) return "CV";
   if (/sop|statement\s*of\s*purpose|motivation|lom|personal\s*statement|motivationsschreiben|lettera\s*di\s*motivazione|lettre\s*de\s*motivation/.test(hay))
@@ -443,23 +473,35 @@ Page Context:
 - Visible Program / Portal Heading: ${params.programHeading || "(not provided)"}
 
 Student Profile JSON:
-${JSON.stringify(params.extractedJson, null, 2)}
+${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
 
 Available Student Vault Documents:
-${JSON.stringify(params.documents, null, 2)}
+${JSON.stringify(params.documents)}
 
 Target Web Form Fields:
-${JSON.stringify(params.fields, null, 2)}
+${JSON.stringify(params.fields)}
 
 Target Web File Upload Inputs:
-${JSON.stringify(params.fileInputs, null, 2)}
+${JSON.stringify(params.fileInputs)}
 
 Strict Mapping & Writing Rules:
 1. MULTI-LANGUAGE PORTAL SUPPORT: Understand German (Vorname, Nachname, Geburtsdatum, Staatsangehörigkeit, Straße, Postleitzahl, Motivationsschreiben, Lebenslauf, Hochschulzugangsberechtigung), Italian (Nome, Cognome, Data di nascita, Cittadinanza, Laurea, Codice Fiscale), French (Prénom, Nom, Date de naissance, Nationalité, Lettre de motivation), Spanish, and English labels seamlessly. Set "detectedLanguage" to the portal's primary ISO code (e.g. "de", "it", "fr", "en"). When the portal is non-English, include a short "englishLabel" or "englishTranslation" so counselors can verify quickly.
 2. STRUCTURED FIELDS -> fieldMappings (Instant Fill):
-   - Only include entries in fieldMappings when you have a genuine non-empty value from the Student Profile JSON. Never invent or hallucinate missing passport numbers, IDs, or dates.
-   - When a field has "options", choose the closest exact matching option string from "options" (including translated dropdown values like "Männlich" for Male on German forms or "Maschio" on Italian forms).
-   - Format dates to match the field's type or placeholder: YYYY-MM-DD for type="date", DD.MM.YYYY for German portals if placeholder indicates it, DD/MM/YYYY for UK/EU text inputs.
+   - For hard factual identity fields (passport number, national ID, exact dates, exact grades/test scores, street address), ONLY include entries when present in the Student Profile JSON. Never invent or hallucinate missing IDs, scores, or dates.
+   - When a field has "options" (select, custom-select, radio-group, or checkbox-group), ALWAYS choose the closest exact matching option string from "options" (including translated values like "Männlich" for Male on German forms or "Maschio" on Italian forms).
+   - CIVILITY / SALUTATION / TITLE / GENDER (radio-group or select): Map student "gender" directly to the portal's civility/salutation option (e.g. Male -> "Mr" / "Monsieur" / "Herr" / "Signor"; Female -> "Mrs" / "Ms" / "Madame" / "Frau" / "Signora") with confidence="high".
+   - SPLIT DATE DROPDOWNS (Day / Month / Year): When Date of Birth or Passport Expiry is split into separate Day, Month, and Year selects, ALWAYS fill ALL THREE selects using the exact option string from each select's "options" (for example Day -> "5" or "05", Month -> "October", Year -> "2003").
+   - COUNTRY OF BIRTH: If "placeOfBirth" includes a country (e.g. "Swat, Pakistan"), extract the country name ("Pakistan") for "Country of birth" dropdowns (and match the exact country option in "options"). If "placeOfBirth" only lists a city, use "country" or "nationality" country name if unambiguous.
+   - SITUATIONAL & QUESTIONNAIRE CHOICES (radio-group, checkbox-group, or select — e.g. "You are currently", "Upon entering training, you will", "Means of financing / funding method", "Previous study in this country", "Visa required", "EU/Non-EU status", "Degree level", "Study mode"):
+     * DO deduce the best matching option from the student's full profile (workExperience dates, bachelorDates/mastersDates/graduationYear, nationality, country, honoursAndAwards, targetDegree) AND Available Student Vault Documents (e.g. presence of BANK_STATEMENT) AND portal context:
+       - Current status ("You are currently"): If workExperience clearly shows an active/ongoing job ("Present", "Current", or current year end date), pick "Employee" / "Employed"; if currently studying or recently graduated without an active job listed, pick "Student"; if clearly between jobs for <1yr or >1yr based on graduation/job end dates, pick the matching option.
+       - Status upon entering program ("Upon entering training, you will"): For international degree applicants applying from abroad for full-time university study, pick "Continuation of study" / "Initial training" / "Full-time student" unless profile explicitly states an employer apprenticeship/sponsorship contract.
+       - Financing / Funding method ("Please indicate your funding method"): If a BANK_STATEMENT is in Available Student Vault Documents or no external scholarship/employer sponsor is specified in the profile, pick "Personal resources" / "Self-funded" / "Family funds"; if applying on a scholarship portal or profile states a confirmed external scholarship/grant, pick the scholarship/grant option.
+       - Residency / Visa / Prior study / EU status: Deduce accurately from nationality, country of residence, and university countries in the profile (e.g., non-EU citizen -> Non-EU / Visa required = Yes; no university in target country -> Previously studied there = No).
+     * ALWAYS mark deduced/situational choices with confidence="medium" AND include a brief 4-10 word "reason" so the counselor sees an amber highlight to double-check in 1 second!
+     * For multi-select "checkbox-group" fields where more than one option applies, join exact option labels with " || " (e.g. "English || Urdu").
+     * SAFETY GUARD — NEVER auto-tick legal consent, privacy/GDPR acceptance, honor-code, accuracy certification, or final submission declaration checkboxes ("I agree to Terms", "I certify all data is accurate", "GDPR consent"). Always leave legal/consent checkboxes untouched for the counselor.
+   - Format single-box dates to match the field's type or placeholder: YYYY-MM-DD for type="date", DD.MM.YYYY for German portals if placeholder indicates it, DD/MM/YYYY for UK/EU text inputs.
    - If a form splits country calling code and local phone number into two fields, split phone cleanly (e.g. "+92" and "3444245705").
    - Do NOT put open-ended essay / motivation / study-plan / visa-purpose questions in fieldMappings — put those in essayDrafts!
 3. OPEN-ENDED QUESTIONS & ESSAYS -> essayDrafts (Counselor Review Box):
@@ -483,6 +525,7 @@ Strict Mapping & Writing Rules:
         "You are a precision multilingual admissions & visa form-autofill and essay-drafting engine for Uni Help Consultants. Separate structured form entries (fieldMappings) from open-ended written prompts (essayDrafts). Never guess unrelated file attachments. Output strictly valid JSON matching the provided schema.",
       input: prompt,
       store: false,
+      generation_config: getLowCostGenerationConfig(model),
       response_format: {
         type: "text",
         mime_type: "application/json",
@@ -563,6 +606,9 @@ Strict Mapping & Writing Rules:
           confidence: (m.confidence === "medium" ? "medium" : "high") as "high" | "medium",
           ...(typeof m.englishLabel === "string" && m.englishLabel.trim()
             ? { englishLabel: m.englishLabel.trim() }
+            : {}),
+          ...(typeof m.reason === "string" && m.reason.trim()
+            ? { reason: m.reason.trim().slice(0, 160) }
             : {}),
         }))
     : [];
@@ -751,7 +797,7 @@ ${params.currentDraft ? `- Current Draft to Refine:\n${params.currentDraft}` : "
 ${params.customInstruction ? `- Additional Counselor Note: ${params.customInstruction}` : ""}
 
 Verified Student Profile JSON (${params.fullName || params.extractedJson.fullName || "Applicant"}):
-${JSON.stringify(params.extractedJson, null, 2)}
+${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
 
 Rules:
 1. Ground every fact (degrees, university, CGPA, thesisTitle, publications, workExperience, awards, certifications, volunteering, language scores, skills) strictly in the Student Profile JSON. Never invent fictional grades, employers, or papers.
@@ -765,6 +811,7 @@ Rules:
         "You are an expert international university admissions and visa counselor writing authentic, tailored form responses grounded strictly in verified student profiles. Output valid JSON matching the schema.",
       input: prompt,
       store: false,
+      generation_config: getLowCostGenerationConfig(model),
       response_format: {
         type: "text",
         mime_type: "application/json",
@@ -853,7 +900,7 @@ Target Application Context:
 - Counselor Notes: ${params.additionalNotes || "(none)"}
 
 Student Verified Profile JSON:
-${JSON.stringify(params.extractedJson, null, 2)}
+${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
 
 Drafting Guidelines:
 1. Write 450–650 words in crisp, formal academic prose (first person, ready for counselor and student review).
@@ -869,6 +916,7 @@ Drafting Guidelines:
         "You are a senior international university admissions counselor drafting tailored Motivation Letters and Statements of Purpose strictly grounded in verified student records. Return valid JSON matching the schema.",
       input: prompt,
       store: false,
+      generation_config: getLowCostGenerationConfig(model),
       response_format: {
         type: "text",
         mime_type: "application/json",

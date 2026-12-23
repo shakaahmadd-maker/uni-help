@@ -666,27 +666,73 @@ function extensionForMime(mimeType: string, fileName: string): string {
   }
 }
 
+function inferMimeFromFileName(fileName: string): string | null {
+  const ext = path.extname(String(fileName || "")).toLowerCase();
+  switch (ext) {
+    case ".pdf":
+      return "application/pdf";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".png":
+      return "image/png";
+    case ".webp":
+      return "image/webp";
+    case ".doc":
+      return "application/msword";
+    case ".docx":
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case ".txt":
+      return "text/plain";
+    default:
+      return null;
+  }
+}
+
 export function saveVaultFileBuffer(params: {
   fileName: string;
   mimeType: string;
   buffer: Buffer;
 }): { fileUrl: string; safeFileName: string } {
-  const mime = params.mimeType.toLowerCase().split(";")[0].trim();
+  let mime = String(params.mimeType || "").toLowerCase().split(";")[0].trim();
+  if (mime === "image/pjpeg") mime = "image/jpeg";
+  if (mime === "image/x-png") mime = "image/png";
+  if (!mime || mime === "application/octet-stream" || !ALLOWED_VAULT_MIME_TYPES.has(mime)) {
+    const inferred = inferMimeFromFileName(params.fileName);
+    if (inferred) {
+      mime = inferred;
+    }
+  }
   if (!ALLOWED_VAULT_MIME_TYPES.has(mime)) {
     throw new Error(
-      `Unsupported file type: ${mime}. Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, TXT.`
+      `Unsupported file type (${mime || "unknown"}) for "${params.fileName}". Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, TXT.`
     );
   }
   if (params.buffer.length === 0) {
-    throw new Error("Uploaded file is empty.");
+    throw new Error(`Uploaded file "${params.fileName}" is empty (0 bytes).`);
   }
   if (params.buffer.length > MAX_VAULT_FILE_BYTES) {
     throw new Error(
-      `File exceeds maximum allowed size of ${MAX_VAULT_FILE_BYTES / (1024 * 1024)} MB.`
+      `"${params.fileName}" exceeds the maximum allowed size of ${MAX_VAULT_FILE_BYTES / (1024 * 1024)} MB.`
     );
   }
 
   const safeFileName = sanitizeFileName(params.fileName);
+
+  // When running with PostgreSQL (e.g. Dokploy containers without a custom volume mount),
+  // store documents durably as data URIs inside StudentVaultDoc.fileUrl so container redeploys NEVER wipe uploaded files.
+  const storageMode = (process.env.VAULT_STORAGE_MODE || "").trim().toLowerCase();
+  const useDbDurableStorage =
+    storageMode === "db" ||
+    (storageMode !== "disk" && Boolean(process.env.DATABASE_URL?.trim()));
+
+  if (useDbDurableStorage) {
+    return {
+      fileUrl: `data:${mime};base64,${params.buffer.toString("base64")}`,
+      safeFileName,
+    };
+  }
+
   const ext = extensionForMime(mime, safeFileName);
   const storageKey = `${crypto.randomUUID()}${ext}`;
   const storageRoot = getVaultStorageRoot();

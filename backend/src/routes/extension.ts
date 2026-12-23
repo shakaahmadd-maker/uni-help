@@ -287,12 +287,14 @@ router.post("/map-form", requireExtensionToken, async (req: Request, res: Respon
       });
     }
 
+    const readableDocs = profile.documents.filter((d) => (d.fileSizeBytes || 0) > 0);
+
     const result = await mapFormWithGemini({
       pageUrl: parsed.data.pageUrl,
       pageTitle: parsed.data.pageTitle,
       programHeading: parsed.data.programHeading,
       extractedJson: profile.extractedJson,
-      documents: profile.documents.map((d) => ({
+      documents: readableDocs.map((d) => ({
         id: d.id,
         docType: d.docType,
         fileName: d.fileName,

@@ -341,6 +341,25 @@ export interface ExtensionReleaseItem {
   downloadUrl?: string;
 }
 
+export function resolveFileMimeType(file: File): string {
+  const raw = (file.type || "").toLowerCase().split(";")[0].trim();
+  if (raw && raw !== "application/octet-stream") {
+    if (raw === "image/pjpeg") return "image/jpeg";
+    if (raw === "image/x-png") return "image/png";
+    return raw;
+  }
+  const lower = (file.name || "").toLowerCase();
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".doc")) return "application/msword";
+  if (lower.endsWith(".docx"))
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (lower.endsWith(".txt")) return "text/plain";
+  return "application/octet-stream";
+}
+
 export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -435,11 +454,26 @@ export const vaultApi = {
     }>,
     profileMeta?: { fullName?: string; email?: string; phone?: string }
   ): Promise<{ uploaded: StudentVaultDocItem[]; profile: StudentVaultProfileDetail }> {
+    const sanitizedFiles = files.map((f) => ({
+      ...f,
+      fileName: (f.fileName || "document").slice(0, 190),
+      mimeType: (f.mimeType || "application/octet-stream").slice(0, 120),
+    }));
+    const safeMeta: Record<string, string> = {};
+    if (profileMeta?.fullName && profileMeta.fullName.trim()) {
+      safeMeta.fullName = profileMeta.fullName.trim().slice(0, 150);
+    }
+    if (profileMeta?.email && profileMeta.email.trim()) {
+      safeMeta.email = profileMeta.email.trim().slice(0, 150);
+    }
+    if (profileMeta?.phone && profileMeta.phone.trim()) {
+      safeMeta.phone = profileMeta.phone.trim().slice(0, 38);
+    }
     return apiRequest<{ uploaded: StudentVaultDocItem[]; profile: StudentVaultProfileDetail }>(
       `/api/admin/vault/${encodeURIComponent(id)}/documents`,
       {
         method: "POST",
-        body: JSON.stringify({ files, ...profileMeta }),
+        body: JSON.stringify({ files: sanitizedFiles, ...safeMeta }),
       }
     );
   },
