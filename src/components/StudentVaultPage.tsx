@@ -688,7 +688,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   // Documents upload, slot drag-drop, rename/move, preview state
   const [queuedFiles, setQueuedFiles] = useState<QueuedUploadFile[]>([]);
   const [uploadingQueue, setUploadingQueue] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [slotUploading, setSlotUploading] = useState<VaultDocType | null>(null);
+  const [clearingEmptyDocs, setClearingEmptyDocs] = useState(false);
   const [dragOverSlot, setDragOverSlot] = useState<VaultDocType | null>(null);
   const [dragOverZone, setDragOverZone] = useState<"app" | "other" | null>(null);
   const [otherDocSearch, setOtherDocSearch] = useState("");
@@ -1377,11 +1379,13 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
   // Document uploads (slot direct upload + queued batch upload)
   const MAX_SINGLE_FILE_BYTES = 15 * 1024 * 1024;
+  const MAX_BATCH_RAW_BYTES = 3.5 * 1024 * 1024; // ~4.7 MB base64 JSON per request — safe across all reverse proxies
 
-  const uploadBatchedItems = async (
-    items: Array<{ docType: VaultDocType; file: File }>
-  ): Promise<StudentVaultProfileDetail | null> => {
-    if (!activeProfile) return null;
+  const uploadBatchedItems = async <T extends { docType: VaultDocType; file: File }>(
+    items: T[],
+    onBatchSuccess?: (batchItems: T[], profile: StudentVaultProfileDetail | null) => void
+  ): Promise<{ uploadedCount: number; latestProfile: StudentVaultProfileDetail | null }> => {
+    if (!activeProfile) return { uploadedCount: 0, latestProfile: null };
     for (const item of items) {
       if (item.file.size === 0) {
         throw new Error(`"${item.file.name}" is empty (0 bytes) and cannot be uploaded.`);
@@ -1393,14 +1397,14 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       }
     }
 
-    // Batch uploads into safe chunks (max 5 files or 18 MB raw per request) so large drops never hit proxy/body limits
-    const batches: Array<Array<{ docType: VaultDocType; file: File }>> = [];
-    let currentBatch: Array<{ docType: VaultDocType; file: File }> = [];
+    // Batch into small proxy-safe requests (max 2 small files or <= 3.5 MB raw per POST; larger files upload 1-by-1)
+    const batches: T[][] = [];
+    let currentBatch: T[] = [];
     let currentBytes = 0;
     for (const item of items) {
       if (
-        currentBatch.length >= 5 ||
-        (currentBatch.length > 0 && currentBytes + item.file.size > 18 * 1024 * 1024)
+        currentBatch.length >= 2 ||
+        (currentBatch.length > 0 && currentBytes + item.file.size > MAX_BATCH_RAW_BYTES)
       ) {
         batches.push(currentBatch);
         currentBatch = [];
@@ -1412,7 +1416,13 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     if (currentBatch.length > 0) batches.push(currentBatch);
 
     let latestProfile: StudentVaultProfileDetail | null = null;
+    let uploadedCount = 0;
     for (const batch of batches) {
+      setUploadProgress(
+        items.length > 1
+          ? `Uploading ${Math.min(uploadedCount + batch.length, items.length)} of ${items.length}...`
+          : `Uploading ${batch[0].file.name}...`
+      );
       const payload = await Promise.all(
         batch.map(async (item) => ({
           docType: item.docType,
@@ -1426,11 +1436,14 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         email: activeProfile.email || undefined,
         phone: activeProfile.phone || undefined,
       });
+      uploadedCount += batch.length;
       if (res.profile) {
         latestProfile = res.profile;
+        syncProfileState(res.profile);
       }
+      onBatchSuccess?.(batch, res.profile || null);
     }
-    return latestProfile;
+    return { uploadedCount, latestProfile };
   };
 
   const uploadFilesForSlot = async (slot: VaultDocType, files: FileList | File[]) => {
@@ -1439,18 +1452,16 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     if (list.length === 0) return;
     setSlotUploading(slot);
     try {
-      const updatedProfile = await uploadBatchedItems(list.map((file) => ({ docType: slot, file })));
-      if (updatedProfile) {
-        syncProfileState(updatedProfile);
-      }
+      const { uploadedCount } = await uploadBatchedItems(list.map((file) => ({ docType: slot, file })));
       pushToast(
-        `Uploaded ${list.length} file${list.length > 1 ? "s" : ""} to ${VAULT_DOC_TYPE_META[slot].label}.`,
+        `Uploaded ${uploadedCount} file${uploadedCount > 1 ? "s" : ""} to ${VAULT_DOC_TYPE_META[slot].label}.`,
         "success"
       );
     } catch (err: any) {
       pushToast(err?.message || "Document upload failed.", "error");
     } finally {
       setSlotUploading(null);
+      setUploadProgress(null);
     }
   };
 
@@ -1473,20 +1484,21 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const handleUploadQueue = async () => {
     if (!activeProfile || queuedFiles.length === 0) return;
     setUploadingQueue(true);
+    const snapshot = [...queuedFiles];
     try {
-      const updatedProfile = await uploadBatchedItems(
-        queuedFiles.map((item) => ({ docType: item.docType, file: item.file }))
+      const { uploadedCount } = await uploadBatchedItems(snapshot, (doneBatch) => {
+        const doneIds = new Set(doneBatch.map((b) => b.id));
+        setQueuedFiles((prev) => prev.filter((q) => !doneIds.has(q.id)));
+      });
+      pushToast(
+        `Uploaded & sorted ${uploadedCount} document${uploadedCount > 1 ? "s" : ""}.`,
+        "success"
       );
-      if (updatedProfile) {
-        syncProfileState(updatedProfile);
-      }
-      const count = queuedFiles.length;
-      setQueuedFiles([]);
-      pushToast(`Uploaded & sorted ${count} document${count > 1 ? "s" : ""}.`, "success");
     } catch (err: any) {
       pushToast(err?.message || "Failed to upload queued files.", "error");
     } finally {
       setUploadingQueue(false);
+      setUploadProgress(null);
     }
   };
 
@@ -1536,12 +1548,18 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   };
 
   const handleDeleteDoc = async (docId: string) => {
-    if (!activeProfile) return;
+    if (!activeProfile || deletingDocId) return;
     setDeletingDocId(docId);
     try {
-      await vaultApi.deleteCounselorDocument(activeProfile.studentId, docId);
+      const res = await vaultApi.deleteCounselorDocument(activeProfile.studentId, docId);
       setConfirmDeleteDocId(null);
-      await loadStudentDetail(activeProfile.studentId);
+      if (res?.profile) {
+        syncProfileState(res.profile);
+      } else {
+        // Fallback if backend did not include refreshed profile
+        const refreshed = await vaultApi.getProfile(activeProfile.studentId);
+        syncProfileState(refreshed);
+      }
       pushToast("Document deleted from vault.", "info");
     } catch (err: any) {
       pushToast(err?.message || "Could not delete document.", "error");
@@ -3079,27 +3097,50 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                             </div>
                             <button
                               type="button"
+                              disabled={clearingEmptyDocs}
                               onClick={async () => {
+                                if (clearingEmptyDocs) return;
+                                setClearingEmptyDocs(true);
+                                let removedCount = 0;
+                                let lastProfile: StudentVaultProfileDetail | null = null;
                                 try {
                                   for (const bd of brokenLegacyDocs) {
-                                    await vaultApi.deleteCounselorDocument(
-                                      activeProfile.studentId,
-                                      bd.id
-                                    );
+                                    try {
+                                      const res = await vaultApi.deleteCounselorDocument(
+                                        activeProfile.studentId,
+                                        bd.id
+                                      );
+                                      removedCount += 1;
+                                      if (res?.profile) lastProfile = res.profile;
+                                    } catch (singleErr: any) {
+                                      // Ignore 404 if already removed
+                                      if (singleErr?.code !== "NOT_FOUND") {
+                                        throw singleErr;
+                                      }
+                                    }
                                   }
-                                  const refreshed = await vaultApi.getProfile(activeProfile.studentId);
-                                  syncProfileState(refreshed);
+                                  if (lastProfile) {
+                                    syncProfileState(lastProfile);
+                                  } else {
+                                    const refreshed = await vaultApi.getProfile(activeProfile.studentId);
+                                    syncProfileState(refreshed);
+                                  }
                                   pushToast(
-                                    `Removed ${brokenLegacyDocs.length} empty 0 KB placeholder(s). Now upload the fresh files.`,
+                                    `Removed ${removedCount} empty 0 KB placeholder(s). Now upload the fresh files.`,
                                     "success"
                                   );
                                 } catch (err: any) {
                                   pushToast(err?.message || "Could not remove 0 KB entries.", "error");
+                                } finally {
+                                  setClearingEmptyDocs(false);
                                 }
                               }}
-                              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-[11px] font-semibold transition shrink-0"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-[11px] font-semibold transition shrink-0 disabled:opacity-50"
                             >
-                              Clear {brokenLegacyDocs.length} Empty (0 KB) Entries
+                              {clearingEmptyDocs && <Loader2 className="w-3 h-3 animate-spin" />}
+                              {clearingEmptyDocs
+                                ? "Clearing..."
+                                : `Clear ${brokenLegacyDocs.length} Empty (0 KB) Entries`}
                             </button>
                           </div>
                         );
@@ -3148,7 +3189,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                 }}
                                 type="file"
                                 multiple
-                                accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                                accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt"
                                 className="hidden"
                                 onChange={(e) => {
                                   if (e.target.files?.length) {
@@ -3224,37 +3265,73 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                 </span>
 
                                 <div className="flex items-center gap-1.5">
-                                  {isReady && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handlePreviewDoc(slotDocs[0])}
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold transition"
-                                    >
-                                      <Eye className="w-3 h-3" />
-                                      Preview
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => slotFileInputsRef.current[slot]?.click()}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold transition disabled:opacity-50"
-                                  >
-                                    {isBusy ? (
-                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                    ) : (
-                                      <Upload className="w-3 h-3" />
-                                    )}
-                                    {isReady ? "Add / Replace" : "Upload"}
-                                  </button>
-                                  {!isReady && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleToggleNaSlot(slot)}
-                                      className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-[11px] font-medium transition"
-                                    >
-                                      {isNa ? "Restore" : "N/A"}
-                                    </button>
+                                  {isReady && confirmDeleteDocId === slotDocs[0].id ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={deletingDocId === slotDocs[0].id}
+                                        onClick={() => handleDeleteDoc(slotDocs[0].id)}
+                                        className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition disabled:opacity-50"
+                                      >
+                                        {deletingDocId === slotDocs[0].id ? "Deleting..." : "Confirm"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteDocId(null)}
+                                        className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-medium transition"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      {isReady && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handlePreviewDoc(slotDocs[0])}
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold transition"
+                                        >
+                                          <Eye className="w-3 h-3" />
+                                          Preview
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => slotFileInputsRef.current[slot]?.click()}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold transition disabled:opacity-50"
+                                      >
+                                        {isBusy ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <Upload className="w-3 h-3" />
+                                        )}
+                                        {isBusy
+                                          ? "Uploading..."
+                                          : isReady
+                                          ? "Add / Replace"
+                                          : "Upload"}
+                                      </button>
+                                      {isReady && (
+                                        <button
+                                          type="button"
+                                          title={`Delete ${slotDocs[0].fileName}`}
+                                          onClick={() => setConfirmDeleteDocId(slotDocs[0].id)}
+                                          className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 text-slate-500 hover:text-rose-600 transition"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                      {!isReady && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleToggleNaSlot(slot)}
+                                          className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-[11px] font-medium transition"
+                                        >
+                                          {isNa ? "Restore" : "N/A"}
+                                        </button>
+                                      )}
+                                    </>
                                   )}
                                 </div>
                               </div>
@@ -3288,7 +3365,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           ref={appDropInputRef}
                           type="file"
                           multiple
-                          accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                          accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt"
                           className="hidden"
                           onChange={(e) => {
                             if (e.target.files?.length) {
@@ -3318,8 +3395,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
+                                disabled={uploadingQueue}
                                 onClick={() => setQueuedFiles([])}
-                                className="text-xs text-slate-600 hover:text-slate-900 font-medium"
+                                className="text-xs text-slate-600 hover:text-slate-900 font-medium disabled:opacity-50"
                               >
                                 Clear
                               </button>
@@ -3330,7 +3408,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50"
                               >
                                 {uploadingQueue && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                                Upload All to Vault
+                                {uploadingQueue && uploadProgress
+                                  ? uploadProgress
+                                  : "Upload All to Vault"}
                               </button>
                             </div>
                           </div>
@@ -3476,7 +3556,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           ref={otherDropInputRef}
                           type="file"
                           multiple
-                          accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                          accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt"
                           className="hidden"
                           onChange={(e) => {
                             if (e.target.files?.length) {
@@ -3509,8 +3589,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
+                                disabled={uploadingQueue}
                                 onClick={() => setQueuedFiles([])}
-                                className="text-xs text-slate-600 hover:text-slate-900 font-medium"
+                                className="text-xs text-slate-600 hover:text-slate-900 font-medium disabled:opacity-50"
                               >
                                 Clear
                               </button>
@@ -3521,7 +3602,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50"
                               >
                                 {uploadingQueue && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                                Upload All
+                                {uploadingQueue && uploadProgress ? uploadProgress : "Upload All"}
                               </button>
                             </div>
                           </div>

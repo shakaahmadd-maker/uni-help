@@ -419,21 +419,30 @@ router.post(
       }
 
       const { buffer, detectedMime } = decodeBase64Payload(parsed.data.base64Data);
-      const mimeType = (parsed.data.mimeType || detectedMime || "application/pdf").toLowerCase();
-      const { fileUrl, safeFileName } = saveVaultFileBuffer({
+      const rawMimeType = (parsed.data.mimeType || detectedMime || "application/pdf").toLowerCase();
+      const { fileUrl, safeFileName, resolvedMimeType } = saveVaultFileBuffer({
         fileName: parsed.data.fileName,
-        mimeType,
+        mimeType: rawMimeType,
         buffer,
       });
+      const normalizedType = normalizeDocType(parsed.data.docType);
 
       const doc = await vaultStore.addDocument({
         profileId: profile.id,
-        docType: normalizeDocType(parsed.data.docType),
+        docType: normalizedType,
         fileName: safeFileName,
-        mimeType,
+        mimeType: resolvedMimeType,
         fileUrl,
         uploadedBy: "counselor",
       });
+
+      if (profile.documents && profile.documents.length > 0) {
+        for (const oldDoc of profile.documents) {
+          if ((oldDoc.fileSizeBytes || 0) === 0 && normalizeDocType(oldDoc.docType) === normalizedType) {
+            await vaultStore.deleteDocument(oldDoc.id).catch(() => {});
+          }
+        }
+      }
 
       const baseUrl = getPublicBaseUrl(req);
       return res.status(201).json({

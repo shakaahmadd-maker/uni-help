@@ -15,6 +15,8 @@ import {
   deleteExtensionReleaseFromDisk,
   validateReleaseVersion,
   sanitizeContentDispositionName,
+  sanitizeDocForClient,
+  sanitizeProfileForClient,
 } from "../lib/vaultStorage.js";
 import { extractStudentProfileWithGemini } from "../lib/geminiVault.js";
 import { quickReadStudentDocuments } from "../lib/lightweightCvReader.js";
@@ -179,7 +181,7 @@ adminVaultRouter.post("/", async (req: Request, res: Response) => {
       phone: parsed.data.phone || null,
     });
 
-    return res.status(201).json({ success: true, data: profile });
+    return res.status(201).json({ success: true, data: sanitizeProfileForClient(profile) });
   } catch (err: any) {
     console.error("[AdminVault] Upsert profile failed:", err);
     return res.status(500).json({
@@ -317,7 +319,7 @@ adminVaultRouter.get("/:id", async (req: Request, res: Response) => {
       });
     }
 
-    return res.json({ success: true, data: profile });
+    return res.json({ success: true, data: sanitizeProfileForClient(profile) });
   } catch (err: any) {
     console.error("[AdminVault] Load profile failed:", err);
     return res.status(500).json({
@@ -390,7 +392,7 @@ adminVaultRouter.put("/:id", async (req: Request, res: Response) => {
       if (logged) updated = logged;
     }
 
-    return res.json({ success: true, data: updated });
+    return res.json({ success: true, data: sanitizeProfileForClient(updated) });
   } catch (err: any) {
     console.error("[AdminVault] Update profile failed:", err);
     return res.status(500).json({
@@ -434,10 +436,10 @@ adminVaultRouter.post("/:id/documents", async (req: Request, res: Response) => {
     const replacedDocTypes = new Set<string>();
     for (const file of parsed.data.files) {
       const { buffer, detectedMime } = decodeBase64Payload(file.base64Data);
-      const mimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
-      const { fileUrl, safeFileName } = saveVaultFileBuffer({
+      const rawMimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
+      const { fileUrl, safeFileName, resolvedMimeType } = saveVaultFileBuffer({
         fileName: file.fileName,
-        mimeType,
+        mimeType: rawMimeType,
         buffer,
       });
       const normalizedType = normalizeDocType(file.docType);
@@ -447,11 +449,11 @@ adminVaultRouter.post("/:id/documents", async (req: Request, res: Response) => {
         profileId: profile.id,
         docType: normalizedType,
         fileName: safeFileName,
-        mimeType,
+        mimeType: resolvedMimeType,
         fileUrl,
         uploadedBy: "counselor",
       });
-      uploadedDocs.push(doc);
+      uploadedDocs.push(sanitizeDocForClient(doc));
     }
 
     // Automatically remove broken 0-byte legacy records (from pre-DB ephemeral disk) for re-uploaded slots
@@ -478,7 +480,7 @@ adminVaultRouter.post("/:id/documents", async (req: Request, res: Response) => {
       success: true,
       data: {
         uploaded: uploadedDocs,
-        profile: refreshed,
+        profile: refreshed ? sanitizeProfileForClient(refreshed) : null,
       },
     });
   } catch (err: any) {
@@ -522,8 +524,8 @@ adminVaultRouter.patch("/:id/documents/:docId", async (req: Request, res: Respon
     return res.json({
       success: true,
       data: {
-        document: updatedDoc,
-        profile,
+        document: sanitizeDocForClient(updatedDoc),
+        profile: profile ? sanitizeProfileForClient(profile) : null,
       },
     });
   } catch (err: any) {
@@ -561,7 +563,7 @@ adminVaultRouter.post("/:id/applications", async (req: Request, res: Response) =
         error: { code: "NOT_FOUND", message: "Student vault profile not found" },
       });
     }
-    return res.status(201).json({ success: true, data: updated });
+    return res.status(201).json({ success: true, data: sanitizeProfileForClient(updated) });
   } catch (err: any) {
     console.error("[AdminVault] Add application log failed:", err);
     return res.status(500).json({
@@ -601,7 +603,7 @@ adminVaultRouter.post("/:id/applications/bulk", async (req: Request, res: Respon
         error: { code: "NOT_FOUND", message: "Student vault profile not found" },
       });
     }
-    return res.status(201).json({ success: true, data: updated });
+    return res.status(201).json({ success: true, data: sanitizeProfileForClient(updated) });
   } catch (err: any) {
     console.error("[AdminVault] Bulk add applications failed:", err);
     return res.status(500).json({
@@ -643,7 +645,7 @@ adminVaultRouter.patch("/:id/applications/bulk", async (req: Request, res: Respo
         error: { code: "NOT_FOUND", message: "Student vault profile not found" },
       });
     }
-    return res.json({ success: true, data: updated });
+    return res.json({ success: true, data: sanitizeProfileForClient(updated) });
   } catch (err: any) {
     console.error("[AdminVault] Batch update applications failed:", err);
     return res.status(500).json({
@@ -682,7 +684,7 @@ adminVaultRouter.patch("/:id/applications/:logId", async (req: Request, res: Res
         error: { code: "NOT_FOUND", message: "Application entry or student vault not found" },
       });
     }
-    return res.json({ success: true, data: updated });
+    return res.json({ success: true, data: sanitizeProfileForClient(updated) });
   } catch (err: any) {
     console.error("[AdminVault] Update application log failed:", err);
     return res.status(500).json({
@@ -704,7 +706,7 @@ adminVaultRouter.delete("/:id/applications/:logId", async (req: Request, res: Re
         error: { code: "NOT_FOUND", message: "Student vault profile not found" },
       });
     }
-    return res.json({ success: true, data: updated });
+    return res.json({ success: true, data: sanitizeProfileForClient(updated) });
   } catch (err: any) {
     console.error("[AdminVault] Delete application log failed:", err);
     return res.status(500).json({
@@ -741,7 +743,7 @@ adminVaultRouter.post("/:id/timeline", async (req: Request, res: Response) => {
         error: { code: "NOT_FOUND", message: "Student vault profile not found" },
       });
     }
-    return res.status(201).json({ success: true, data: updated });
+    return res.status(201).json({ success: true, data: sanitizeProfileForClient(updated) });
   } catch (err: any) {
     console.error("[AdminVault] Add timeline note failed:", err);
     return res.status(500).json({
@@ -751,10 +753,19 @@ adminVaultRouter.post("/:id/timeline", async (req: Request, res: Response) => {
   }
 });
 
-// DELETE /api/admin/vault/:id/documents/:docId - Delete a document
+// DELETE /api/admin/vault/:id/documents/:docId - Delete a document and return refreshed profile
 adminVaultRouter.delete("/:id/documents/:docId", async (req: Request, res: Response) => {
   try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
     const docId = String(req.params.docId || "").trim();
+    const existingDoc = await vaultStore.findDocument(docId);
+    if (!existingDoc) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Document not found" },
+      });
+    }
+
     const removed = await vaultStore.deleteDocument(docId);
     if (!removed) {
       return res.status(404).json({
@@ -762,7 +773,16 @@ adminVaultRouter.delete("/:id/documents/:docId", async (req: Request, res: Respo
         error: { code: "NOT_FOUND", message: "Document not found" },
       });
     }
-    return res.json({ success: true, data: { deletedId: removed.id } });
+
+    const refreshed =
+      (await vaultStore.findProfile(removed.profileId)) || (await vaultStore.findProfile(id));
+    return res.json({
+      success: true,
+      data: {
+        deletedId: removed.id,
+        profile: refreshed ? sanitizeProfileForClient(refreshed) : null,
+      },
+    });
   } catch (err: any) {
     console.error("[AdminVault] Document delete failed:", err);
     return res.status(500).json({
@@ -836,7 +856,7 @@ adminVaultRouter.post("/:id/extract", async (req: Request, res: Response) => {
     return res.json({
       success: true,
       data: {
-        profile: updated,
+        profile: sanitizeProfileForClient(updated),
         documentsProcessed: docsWithBuffers.length,
       },
     });
@@ -915,7 +935,7 @@ adminVaultRouter.post("/:id/quick-read", async (req: Request, res: Response) => 
     return res.json({
       success: true,
       data: {
-        profile: updated,
+        profile: sanitizeProfileForClient(updated),
         documentsProcessed: result.documentsProcessed,
         fieldsExtracted: result.fieldsExtracted,
         fieldsUpdated: result.fieldsUpdated,
@@ -1037,10 +1057,23 @@ export const studentVaultRouter = Router();
 
 const studentLookupSchema = z.object({
   email: z.string().email(),
-  fullName: z.string().min(2).max(160),
-  phone: z.string().max(40).optional(),
+  fullName: z.string().min(2).max(200),
+  phone: z.string().max(120).optional(),
   studentId: z.string().max(120).optional(),
 });
+
+function serializeStudentDocItem(d: any) {
+  const safe = sanitizeDocForClient(d);
+  return {
+    id: safe.id,
+    docType: safe.docType,
+    fileName: safe.fileName,
+    mimeType: safe.mimeType,
+    fileSizeBytes: safe.fileSizeBytes || 0,
+    uploadedBy: safe.uploadedBy,
+    uploadedAt: safe.uploadedAt,
+  };
+}
 
 studentVaultRouter.post("/student/lookup", async (req: Request, res: Response) => {
   try {
@@ -1061,6 +1094,15 @@ studentVaultRouter.post("/student/lookup", async (req: Request, res: Response) =
       const byId = await vaultStore.findProfile(parsed.data.studentId.trim());
       if (byId && (!byId.email || byId.email.toLowerCase().trim() === emailLower)) {
         profile = byId;
+        // Persist the student's verified email onto counselor-created profiles missing an email
+        if (!byId.email) {
+          profile = await vaultStore.upsertProfile({
+            studentId: byId.studentId,
+            fullName: byId.fullName || parsed.data.fullName.trim(),
+            email: emailLower,
+            phone: byId.phone || parsed.data.phone?.trim() || null,
+          });
+        }
       }
     }
 
@@ -1082,17 +1124,10 @@ studentVaultRouter.post("/student/lookup", async (req: Request, res: Response) =
         id: profile.id,
         studentId: profile.studentId,
         fullName: profile.fullName,
-        email: profile.email,
+        email: profile.email || emailLower,
         status: profile.status,
         updatedAt: profile.updatedAt,
-        documents: profile.documents.map((d) => ({
-          id: d.id,
-          docType: d.docType,
-          fileName: d.fileName,
-          mimeType: d.mimeType,
-          uploadedBy: d.uploadedBy,
-          uploadedAt: d.uploadedAt,
-        })),
+        documents: profile.documents.map(serializeStudentDocItem),
       },
     });
   } catch (err: any) {
@@ -1110,16 +1145,20 @@ studentVaultRouter.post("/student/:studentId/documents", async (req: Request, re
     const email = String(req.body?.email || "").toLowerCase().trim();
     const parsed = uploadFilesSchema.safeParse(req.body);
     if (!parsed.success || !email) {
+      const firstIssue = !parsed.success ? parsed.error.errors[0] : null;
+      const hint = firstIssue
+        ? `${firstIssue.path.join(".") || "payload"}: ${firstIssue.message}`
+        : "valid email and at least one document file required";
       return res.status(400).json({
         success: false,
         error: {
           code: "VALIDATION_ERROR",
-          message: "Provide valid email and at least one document file.",
+          message: `Invalid document upload (${hint}).`,
         },
       });
     }
 
-    const profile = await vaultStore.findProfile(studentId);
+    let profile = await vaultStore.findProfile(studentId);
     if (!profile || (profile.email && profile.email.toLowerCase().trim() !== email)) {
       return res.status(403).json({
         success: false,
@@ -1130,35 +1169,66 @@ studentVaultRouter.post("/student/:studentId/documents", async (req: Request, re
       });
     }
 
-    const uploaded = [];
-    for (const file of parsed.data.files) {
-      const { buffer, detectedMime } = decodeBase64Payload(file.base64Data);
-      const mimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
-      const { fileUrl, safeFileName } = saveVaultFileBuffer({
-        fileName: file.fileName,
-        mimeType,
-        buffer,
-      });
-
-      const doc = await vaultStore.addDocument({
-        profileId: profile.id,
-        docType: normalizeDocType(file.docType),
-        fileName: safeFileName,
-        mimeType,
-        fileUrl,
-        uploadedBy: "student",
-      });
-      uploaded.push({
-        id: doc.id,
-        docType: doc.docType,
-        fileName: doc.fileName,
-        mimeType: doc.mimeType,
-        uploadedBy: doc.uploadedBy,
-        uploadedAt: doc.uploadedAt,
+    if (!profile.email) {
+      profile = await vaultStore.upsertProfile({
+        studentId: profile.studentId,
+        fullName: profile.fullName,
+        email,
+        phone: profile.phone,
       });
     }
 
-    return res.status(201).json({ success: true, data: { uploaded } });
+    const uploaded = [];
+    const replacedDocTypes = new Set<string>();
+    for (const file of parsed.data.files) {
+      const { buffer, detectedMime } = decodeBase64Payload(file.base64Data);
+      const rawMimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
+      const { fileUrl, safeFileName, resolvedMimeType } = saveVaultFileBuffer({
+        fileName: file.fileName,
+        mimeType: rawMimeType,
+        buffer,
+      });
+      const normalizedType = normalizeDocType(file.docType);
+      replacedDocTypes.add(normalizedType);
+
+      const doc = await vaultStore.addDocument({
+        profileId: profile.id,
+        docType: normalizedType,
+        fileName: safeFileName,
+        mimeType: resolvedMimeType,
+        fileUrl,
+        uploadedBy: "student",
+      });
+      uploaded.push(serializeStudentDocItem(doc));
+    }
+
+    // Automatically remove broken 0-byte legacy records for re-uploaded slots
+    if (profile.documents && profile.documents.length > 0 && replacedDocTypes.size > 0) {
+      for (const oldDoc of profile.documents) {
+        if ((oldDoc.fileSizeBytes || 0) === 0 && replacedDocTypes.has(normalizeDocType(oldDoc.docType))) {
+          await vaultStore.deleteDocument(oldDoc.id).catch(() => {});
+        }
+      }
+    }
+
+    if (uploaded.length > 0) {
+      const names = uploaded.map((d) => d.fileName).slice(0, 3).join(", ");
+      const more = uploaded.length > 3 ? ` (+${uploaded.length - 3} more)` : "";
+      await vaultStore.addTimelineEntry(profile.studentId, {
+        tag: "Document",
+        text: `Student uploaded ${uploaded.length} document${uploaded.length > 1 ? "s" : ""}: ${names}${more}.`,
+        author: profile.fullName || email,
+      });
+    }
+
+    const refreshed = await vaultStore.findProfile(profile.id);
+    return res.status(201).json({
+      success: true,
+      data: {
+        uploaded,
+        documents: refreshed ? refreshed.documents.map(serializeStudentDocItem) : uploaded,
+      },
+    });
   } catch (err: any) {
     console.error("[StudentVault] Student upload failed:", err);
     return res.status(400).json({
@@ -1203,7 +1273,14 @@ studentVaultRouter.delete(
       }
 
       await vaultStore.deleteDocument(docId);
-      return res.json({ success: true, data: { deletedId: docId } });
+      const refreshed = await vaultStore.findProfile(profile.id);
+      return res.json({
+        success: true,
+        data: {
+          deletedId: docId,
+          documents: refreshed ? refreshed.documents.map(serializeStudentDocItem) : undefined,
+        },
+      });
     } catch (err: any) {
       return res.status(500).json({
         success: false,

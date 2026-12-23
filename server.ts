@@ -36,6 +36,7 @@ import {
   deleteExtensionReleaseFromDisk,
   validateReleaseVersion,
   sanitizeContentDispositionName,
+  sanitizeDocForClient,
   generateExtensionToken,
   hashExtensionToken,
   verifyTokenHashSafe,
@@ -280,13 +281,15 @@ app.use((req, res, next) => {
 // LOCAL VAULT HELPER FUNCTIONS
 // ==========================================
 function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
-  const docs = (profile.documents || []).map((d) => ({
-    ...d,
-    fileSizeBytes:
-      typeof d.fileSizeBytes === "number" && d.fileSizeBytes > 0
-        ? d.fileSizeBytes
-        : getVaultFileSizeBytes(d.fileUrl),
-  }));
+  const docs = (profile.documents || []).map((d) =>
+    sanitizeDocForClient({
+      ...d,
+      fileSizeBytes:
+        typeof d.fileSizeBytes === "number" && d.fileSizeBytes > 0
+          ? d.fileSizeBytes
+          : getVaultFileSizeBytes(d.fileUrl),
+    })
+  );
   const naDocTypes = Array.isArray(profile.naDocTypes)
     ? profile.naDocTypes.map((d) => normalizeDocType(d))
     : [];
@@ -1041,28 +1044,47 @@ app.post("/api/admin/vault/:id/documents", requireAdminSession, (req: Request, r
     const db = readFallbackVaultDb();
     const target = db.profiles.find((p) => p.id === profile!.id)!;
     const uploaded: VaultDocRecord[] = [];
+    const replacedDocTypes = new Set<string>();
     const now = new Date().toISOString();
 
     for (const file of files) {
       const { buffer, detectedMime } = decodeBase64Payload(file.base64Data);
-      const mimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
-      const { fileUrl, safeFileName } = saveVaultFileBuffer({
+      const rawMimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
+      const { fileUrl, safeFileName, resolvedMimeType } = saveVaultFileBuffer({
         fileName: file.fileName,
-        mimeType,
+        mimeType: rawMimeType,
         buffer,
       });
+      const normalizedType = normalizeDocType(file.docType);
+      replacedDocTypes.add(normalizedType);
       const doc: VaultDocRecord = {
         id: `vd_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
         profileId: target.id,
-        docType: normalizeDocType(file.docType),
+        docType: normalizedType,
         fileName: safeFileName,
-        mimeType,
+        mimeType: resolvedMimeType,
         fileUrl,
+        fileSizeBytes: buffer.length,
         uploadedBy: "counselor",
         uploadedAt: now,
       };
       target.documents.unshift(doc);
-      uploaded.push(doc);
+      uploaded.push(sanitizeDocForClient(doc));
+    }
+
+    // Automatically clean up broken 0-byte legacy records for re-uploaded slots
+    if (replacedDocTypes.size > 0) {
+      target.documents = target.documents.filter((d) => {
+        const size =
+          typeof d.fileSizeBytes === "number" && d.fileSizeBytes > 0
+            ? d.fileSizeBytes
+            : getVaultFileSizeBytes(d.fileUrl);
+        if (size === 0 && replacedDocTypes.has(normalizeDocType(d.docType))) {
+          deleteVaultFileFromDisk(d.fileUrl);
+          return false;
+        }
+        return true;
+      });
     }
 
     if (uploaded.length > 0) {
@@ -1132,7 +1154,7 @@ app.patch(
     return res.json({
       success: true,
       data: {
-        document: updatedDoc,
+        document: sanitizeDocForClient(updatedDoc),
         profile: refreshed ? enrichLocalProfile(refreshed) : null,
       },
     });
@@ -1417,14 +1439,17 @@ app.delete(
   "/api/admin/vault/:id/documents/:docId",
   requireAdminSession,
   (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
     const docId = String(req.params.docId || "").trim();
     const db = readFallbackVaultDb();
     let removed: VaultDocRecord | null = null;
+    let ownerProfile: VaultProfileRecord | null = null;
     for (const p of db.profiles) {
       const idx = p.documents.findIndex((d) => d.id === docId);
       if (idx !== -1) {
         removed = p.documents.splice(idx, 1)[0];
         p.updatedAt = new Date().toISOString();
+        ownerProfile = p;
         break;
       }
     }
@@ -1436,7 +1461,14 @@ app.delete(
     }
     writeFallbackVaultDb(db);
     deleteVaultFileFromDisk(removed.fileUrl);
-    return res.json({ success: true, data: { deletedId: docId } });
+    const refreshed = ownerProfile || db.profiles.find((p) => p.id === id || p.studentId === id) || null;
+    return res.json({
+      success: true,
+      data: {
+        deletedId: docId,
+        profile: refreshed ? enrichLocalProfile(refreshed) : null,
+      },
+    });
   }
 );
 
@@ -1852,6 +1884,11 @@ app.post("/api/vault/student/lookup", (req: Request, res: Response) => {
   if (!profile && studentId) {
     const byId = db.profiles.find((p) => p.studentId === studentId || p.id === studentId);
     if (byId && (!byId.email || byId.email.toLowerCase().trim() === email)) {
+      if (!byId.email) {
+        byId.email = email;
+        byId.updatedAt = new Date().toISOString();
+        writeFallbackVaultDb(db);
+      }
       profile = byId;
     }
   }
@@ -1866,20 +1903,22 @@ app.post("/api/vault/student/lookup", (req: Request, res: Response) => {
       phone: phone || null,
     });
   }
+  const enriched = enrichLocalProfile(profile);
   res.json({
     success: true,
     data: {
-      id: profile.id,
-      studentId: profile.studentId,
-      fullName: profile.fullName,
-      email: profile.email,
-      status: profile.status,
-      updatedAt: profile.updatedAt,
-      documents: profile.documents.map((d) => ({
+      id: enriched.id,
+      studentId: enriched.studentId,
+      fullName: enriched.fullName,
+      email: enriched.email || email,
+      status: enriched.status,
+      updatedAt: enriched.updatedAt,
+      documents: enriched.documents.map((d) => ({
         id: d.id,
         docType: d.docType,
         fileName: d.fileName,
         mimeType: d.mimeType,
+        fileSizeBytes: d.fileSizeBytes || 0,
         uploadedBy: d.uploadedBy,
         uploadedAt: d.uploadedAt,
       })),
@@ -1900,23 +1939,36 @@ app.post("/api/vault/student/:studentId/documents", (req: Request, res: Response
         error: { code: "FORBIDDEN", message: "Email does not match this student vault." },
       });
     }
+    if (files.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Provide at least one document file." },
+      });
+    }
+    if (!target.email) {
+      target.email = email;
+    }
     const uploaded = [];
+    const replacedDocTypes = new Set<string>();
     const now = new Date().toISOString();
     for (const file of files) {
       const { buffer, detectedMime } = decodeBase64Payload(file.base64Data);
-      const mimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
-      const { fileUrl, safeFileName } = saveVaultFileBuffer({
+      const rawMimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
+      const { fileUrl, safeFileName, resolvedMimeType } = saveVaultFileBuffer({
         fileName: file.fileName,
-        mimeType,
+        mimeType: rawMimeType,
         buffer,
       });
+      const normalizedType = normalizeDocType(file.docType);
+      replacedDocTypes.add(normalizedType);
       const doc: VaultDocRecord = {
         id: `vd_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
         profileId: target.id,
-        docType: normalizeDocType(file.docType),
+        docType: normalizedType,
         fileName: safeFileName,
-        mimeType,
+        mimeType: resolvedMimeType,
         fileUrl,
+        fileSizeBytes: buffer.length,
         uploadedBy: "student",
         uploadedAt: now,
       };
@@ -1926,13 +1978,42 @@ app.post("/api/vault/student/:studentId/documents", (req: Request, res: Response
         docType: doc.docType,
         fileName: doc.fileName,
         mimeType: doc.mimeType,
+        fileSizeBytes: buffer.length,
         uploadedBy: doc.uploadedBy,
         uploadedAt: doc.uploadedAt,
       });
     }
+    if (replacedDocTypes.size > 0) {
+      target.documents = target.documents.filter((d) => {
+        const size =
+          typeof d.fileSizeBytes === "number" && d.fileSizeBytes > 0
+            ? d.fileSizeBytes
+            : getVaultFileSizeBytes(d.fileUrl);
+        if (size === 0 && replacedDocTypes.has(normalizeDocType(d.docType))) {
+          deleteVaultFileFromDisk(d.fileUrl);
+          return false;
+        }
+        return true;
+      });
+    }
     target.updatedAt = now;
     writeFallbackVaultDb(db);
-    return res.status(201).json({ success: true, data: { uploaded } });
+    const enriched = enrichLocalProfile(target);
+    return res.status(201).json({
+      success: true,
+      data: {
+        uploaded,
+        documents: enriched.documents.map((d) => ({
+          id: d.id,
+          docType: d.docType,
+          fileName: d.fileName,
+          mimeType: d.mimeType,
+          fileSizeBytes: d.fileSizeBytes || 0,
+          uploadedBy: d.uploadedBy,
+          uploadedAt: d.uploadedAt,
+        })),
+      },
+    });
   } catch (err: any) {
     return res.status(400).json({
       success: false,
@@ -1970,7 +2051,22 @@ app.delete("/api/vault/student/:studentId/documents/:docId", (req: Request, res:
   target.updatedAt = new Date().toISOString();
   writeFallbackVaultDb(db);
   deleteVaultFileFromDisk(removed.fileUrl);
-  res.json({ success: true, data: { deletedId: docId } });
+  const enriched = enrichLocalProfile(target);
+  res.json({
+    success: true,
+    data: {
+      deletedId: docId,
+      documents: enriched.documents.map((d) => ({
+        id: d.id,
+        docType: d.docType,
+        fileName: d.fileName,
+        mimeType: d.mimeType,
+        fileSizeBytes: d.fileSizeBytes || 0,
+        uploadedBy: d.uploadedBy,
+        uploadedAt: d.uploadedAt,
+      })),
+    },
+  });
 });
 
 // ==========================================
@@ -2258,10 +2354,10 @@ extRouter.post("/students/:id/documents", requireExtensionBearer, (req: Request,
       });
     }
     const { buffer, detectedMime } = decodeBase64Payload(String(base64Data));
-    const resolvedMime = String(mimeType || detectedMime || "application/pdf").toLowerCase();
-    const { fileUrl, safeFileName } = saveVaultFileBuffer({
+    const rawMime = String(mimeType || detectedMime || "application/pdf").toLowerCase();
+    const { fileUrl, safeFileName, resolvedMimeType } = saveVaultFileBuffer({
       fileName: String(fileName),
-      mimeType: resolvedMime,
+      mimeType: rawMime,
       buffer,
     });
     const now = new Date().toISOString();
@@ -2270,7 +2366,7 @@ extRouter.post("/students/:id/documents", requireExtensionBearer, (req: Request,
       profileId: target.id,
       docType: normalizeDocType(String(docType)),
       fileName: safeFileName,
-      mimeType: resolvedMime,
+      mimeType: resolvedMimeType,
       fileUrl,
       fileSizeBytes: buffer.length,
       uploadedBy: "counselor",

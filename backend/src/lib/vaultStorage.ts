@@ -193,11 +193,29 @@ export const vaultStore = {
       await ensureVaultTables();
       try {
         const rows = await (prisma as any).studentVaultProfile.findMany({
-          include: { documents: { orderBy: { uploadedAt: "desc" } } },
+          include: {
+            documents: {
+              select: {
+                id: true,
+                profileId: true,
+                docType: true,
+                fileName: true,
+                mimeType: true,
+                uploadedBy: true,
+                uploadedAt: true,
+              },
+              orderBy: { uploadedAt: "desc" },
+            },
+          },
           orderBy: { updatedAt: "desc" },
         });
         return rows.map((r: any) => {
-          const mapped = mapPrismaProfile(r);
+          const mapped = mapPrismaProfile({
+            ...r,
+            documents: Array.isArray(r.documents)
+              ? r.documents.map((d: any) => ({ ...d, fileUrl: "" }))
+              : [],
+          });
           return { ...mapped, docCount: mapped.documents.length };
         });
       } catch (err) {
@@ -465,17 +483,7 @@ export const vaultStore = {
         where: { id: params.profileId },
         data: { updatedAt: new Date() },
       });
-      return {
-        id: doc.id,
-        profileId: doc.profileId,
-        docType: doc.docType,
-        fileName: doc.fileName,
-        mimeType: doc.mimeType,
-        fileUrl: doc.fileUrl,
-        uploadedBy: doc.uploadedBy,
-        uploadedAt:
-          doc.uploadedAt instanceof Date ? doc.uploadedAt.toISOString() : String(doc.uploadedAt),
-      };
+      return enrichDocRecord(doc);
     }
 
     const db = readFallbackVaultDb();
@@ -491,13 +499,14 @@ export const vaultStore = {
       fileName: params.fileName,
       mimeType: params.mimeType,
       fileUrl: params.fileUrl,
+      fileSizeBytes: getVaultFileSizeBytes(params.fileUrl),
       uploadedBy: params.uploadedBy,
       uploadedAt: now,
     };
     profile.documents.unshift(doc);
     profile.updatedAt = now;
     writeFallbackVaultDb(db);
-    return doc;
+    return enrichDocRecord(doc);
   },
 
   async findDocument(docId: string): Promise<VaultDocRecord | null> {
@@ -878,7 +887,13 @@ export const vaultStore = {
 
     if (getIsDatabaseConfigured()) {
       await ensureVaultTables();
-      await (prisma as any).studentVaultDoc.delete({ where: { id: existing.id } });
+      await (prisma as any).studentVaultDoc.deleteMany({ where: { id: existing.id } });
+      await (prisma as any).studentVaultProfile
+        .update({
+          where: { id: existing.profileId },
+          data: { updatedAt: new Date() },
+        })
+        .catch(() => {});
       deleteVaultFileFromDisk(existing.fileUrl);
       return existing;
     }

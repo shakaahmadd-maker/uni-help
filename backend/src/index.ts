@@ -23,6 +23,8 @@ import extensionRouter from "./routes/extension.js";
 dotenv.config();
 
 const app = express();
+// Trust first reverse proxy (Dokploy / Traefik / Nginx) so per-client IP rate limiting works accurately
+app.set("trust proxy", 1);
 // Default internal port 3000 (isolated inside container network)
 const PORT = Number(process.env.PORT || 3000);
 const CORS_ORIGIN = process.env.CORS_ORIGIN || "*";
@@ -80,6 +82,21 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Dedicated generous rate limiter for student self-service document vault uploads & deletes
+const studentVaultLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 150,
+  message: {
+    success: false,
+    error: {
+      code: "TOO_MANY_REQUESTS",
+      message: "Too many document requests. Please wait a minute and try again.",
+    },
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // Mount modular API routers
 app.use("/api/health", healthRouter);
 app.use("/api/auth", authLimiter, authRouter);
@@ -89,7 +106,7 @@ app.use("/api/admin/credentials", adminsRouter);
 app.use("/api/admin/vault", adminVaultRouter);
 app.use("/api/admin/extension-tokens", extensionTokensRouter);
 app.use("/api/admin/extension/releases", extensionReleasesAdminRouter);
-app.use("/api/vault", authLimiter, studentVaultRouter);
+app.use("/api/vault", studentVaultLimiter, studentVaultRouter);
 app.use("/api/extension", extensionRouter);
 
 // Root route health check

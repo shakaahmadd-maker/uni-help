@@ -48,23 +48,41 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(
     null
   );
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const MAX_SINGLE_FILE_BYTES = 15 * 1024 * 1024;
+  const MAX_BATCH_RAW_BYTES = 3.5 * 1024 * 1024;
+
+  const formatFileSize = (bytes?: number) => {
+    if (!bytes || bytes <= 0) return "";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
   const handleOpenVault = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setFeedback(null);
+    const normalizedEmail = email.trim().toLowerCase();
     try {
       const data = await vaultApi.studentLookup({
         fullName: fullName.trim(),
-        email: email.trim(),
+        email: normalizedEmail,
         phone: phone.trim() || undefined,
         studentId: studentIdInput.trim() || undefined,
       });
-      setSessionProfile(data);
+      setSessionProfile({
+        ...data,
+        email: data.email || normalizedEmail,
+      });
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.message || "Unable to access your document vault." });
     } finally {
@@ -101,44 +119,110 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
     if (!sessionProfile || stagedFiles.length === 0) return;
     setUploading(true);
     setFeedback(null);
+    const snapshot = [...stagedFiles];
     try {
-      const encoded = await Promise.all(
-        stagedFiles.map(async (s) => ({
-          docType: s.docType,
-          fileName: s.file.name.slice(0, 190),
-          mimeType: resolveFileMimeType(s.file),
-          base64Data: await fileToBase64(s.file),
-        }))
-      );
-      const res = await vaultApi.uploadStudentDocuments(
-        sessionProfile.studentId,
-        sessionProfile.email,
-        encoded
-      );
-      setSessionProfile((prev) =>
-        prev ? { ...prev, documents: [...res.uploaded, ...prev.documents] } : prev
-      );
-      setStagedFiles([]);
+      for (const s of snapshot) {
+        if (s.file.size === 0) {
+          throw new Error(`"${s.file.name}" is empty (0 bytes) and cannot be uploaded.`);
+        }
+        if (s.file.size > MAX_SINGLE_FILE_BYTES) {
+          throw new Error(
+            `"${s.file.name}" is ${(s.file.size / (1024 * 1024)).toFixed(1)} MB. Maximum allowed per file is 15 MB.`
+          );
+        }
+      }
+
+      const batches: StagedFile[][] = [];
+      let currentBatch: StagedFile[] = [];
+      let currentBytes = 0;
+      for (const item of snapshot) {
+        if (
+          currentBatch.length >= 2 ||
+          (currentBatch.length > 0 && currentBytes + item.file.size > MAX_BATCH_RAW_BYTES)
+        ) {
+          batches.push(currentBatch);
+          currentBatch = [];
+          currentBytes = 0;
+        }
+        currentBatch.push(item);
+        currentBytes += item.file.size;
+      }
+      if (currentBatch.length > 0) batches.push(currentBatch);
+
+      let uploadedTotal = 0;
+      for (const batch of batches) {
+        setUploadProgress(
+          snapshot.length > 1
+            ? `Uploading ${Math.min(uploadedTotal + batch.length, snapshot.length)} of ${snapshot.length}...`
+            : `Uploading ${batch[0].file.name}...`
+        );
+        const encoded = await Promise.all(
+          batch.map(async (s) => ({
+            docType: s.docType,
+            fileName: s.file.name.slice(0, 190),
+            mimeType: resolveFileMimeType(s.file),
+            base64Data: await fileToBase64(s.file),
+          }))
+        );
+        const res = await vaultApi.uploadStudentDocuments(
+          sessionProfile.studentId,
+          sessionProfile.email,
+          encoded
+        );
+        uploadedTotal += res.uploaded.length;
+        const doneIds = new Set(batch.map((b) => b.id));
+        setStagedFiles((prev) => prev.filter((item) => !doneIds.has(item.id)));
+        setSessionProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                documents: res.documents ? res.documents : [...res.uploaded, ...prev.documents],
+              }
+            : prev
+        );
+      }
+
       setFeedback({
         type: "success",
-        text: `${res.uploaded.length} document${res.uploaded.length === 1 ? "" : "s"} securely uploaded to your Uni Help Consultants admissions vault.`,
+        text: `${uploadedTotal} document${uploadedTotal === 1 ? "" : "s"} securely uploaded to your Uni Help Consultants admissions vault.`,
       });
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.message || "Document upload failed." });
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
   const handleDelete = async (doc: StudentVaultDocItem) => {
-    if (!sessionProfile) return;
+    if (!sessionProfile || deletingDocId) return;
+    setDeletingDocId(doc.id);
+    setFeedback(null);
     try {
-      await vaultApi.deleteStudentDocument(sessionProfile.studentId, doc.id, sessionProfile.email);
-      setSessionProfile((prev) =>
-        prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== doc.id) } : prev
+      const res = await vaultApi.deleteStudentDocument(
+        sessionProfile.studentId,
+        doc.id,
+        sessionProfile.email
       );
+      setConfirmDeleteId(null);
+      setSessionProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              documents: res.documents
+                ? res.documents
+                : prev.documents.filter((d) => d.id !== doc.id),
+            }
+          : prev
+      );
+      setFeedback({
+        type: "success",
+        text: `Removed "${doc.fileName}" from your document vault.`,
+      });
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.message || "Could not remove file." });
+    } finally {
+      setDeletingDocId(null);
     }
   };
 
@@ -285,14 +369,30 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
               </div>
 
               <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  if (e.dataTransfer.files?.length) {
+                    handleFilePick(e.dataTransfer.files);
+                  }
+                }}
                 onClick={() => inputRef.current?.click()}
-                className="border-2 border-dashed border-slate-300 hover:border-[#1E3A8A] rounded-xl p-6 text-center bg-slate-50/70 cursor-pointer transition"
+                className={`border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition ${
+                  dragActive
+                    ? "border-[#1E3A8A] bg-blue-50/70"
+                    : "border-slate-300 hover:border-[#1E3A8A] bg-slate-50/70"
+                }`}
               >
                 <input
                   ref={inputRef}
                   type="file"
                   multiple
-                  accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt"
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files?.length) {
@@ -303,7 +403,7 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                 />
                 <Upload className="h-7 w-7 text-[#1E3A8A] mx-auto mb-2" />
                 <p className="text-sm font-semibold text-slate-800">
-                  Select documents to upload
+                  Drag &amp; drop or click to select documents
                 </p>
                 <p className="text-xs text-slate-500 mt-1">
                   PDF, JPG, PNG, DOC, DOCX up to 15 MB per file
@@ -318,11 +418,17 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                       className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200"
                     >
                       <FileText className="h-4 w-4 text-[#1E3A8A] shrink-0" />
-                      <span className="text-xs font-medium text-slate-800 truncate flex-1">
-                        {s.file.name}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <span className="text-xs font-medium text-slate-800 truncate block">
+                          {s.file.name}
+                        </span>
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          {formatFileSize(s.file.size) || "0 B"}
+                        </span>
+                      </div>
                       <select
                         value={s.docType}
+                        disabled={uploading}
                         onChange={(e) =>
                           setStagedFiles((prev) =>
                             prev.map((item) =>
@@ -342,10 +448,11 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                       </select>
                       <button
                         type="button"
+                        disabled={uploading}
                         onClick={() =>
                           setStagedFiles((prev) => prev.filter((item) => item.id !== s.id))
                         }
-                        className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        className="text-slate-400 hover:text-red-600 cursor-pointer disabled:opacity-40"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -362,7 +469,9 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                     ) : (
                       <Upload className="h-4 w-4" />
                     )}
-                    {uploading ? "Uploading..." : `Submit ${stagedFiles.length} File${stagedFiles.length === 1 ? "" : "s"}`}
+                    {uploading
+                      ? uploadProgress || "Uploading..."
+                      : `Submit ${stagedFiles.length} File${stagedFiles.length === 1 ? "" : "s"}`}
                   </button>
                 </div>
               )}
@@ -400,21 +509,45 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                         </p>
                         <p className="text-xs text-slate-500 tabular-nums mt-0.5">
                           <span className="font-mono font-semibold text-[#1E3A8A]">
-                            {doc.docType}
-                          </span>{" "}
-                          · {doc.uploadedBy === "student" ? "Uploaded by You" : "Added by Counselor"}{" "}
-                          · {new Date(doc.uploadedAt).toLocaleDateString()}
+                            {VAULT_DOC_TYPE_META[doc.docType as VaultDocType]?.label || doc.docType}
+                          </span>
+                          {doc.fileSizeBytes ? ` · ${formatFileSize(doc.fileSizeBytes)}` : ""} ·{" "}
+                          {doc.uploadedBy === "student" ? "Uploaded by You" : "Added by Counselor"} ·{" "}
+                          {new Date(doc.uploadedAt).toLocaleDateString()}
                         </p>
                       </div>
                       {doc.uploadedBy === "student" && (
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(doc)}
-                          className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
-                          title="Remove document"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {confirmDeleteId === doc.id ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={deletingDocId === doc.id}
+                                onClick={() => handleDelete(doc)}
+                                className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingDocId === doc.id ? "Removing..." : "Delete"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingDocId === doc.id}
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1 rounded-lg border border-slate-200 text-slate-600 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(doc.id)}
+                              className="p-2 text-slate-400 hover:text-red-600 cursor-pointer"
+                              title="Remove document"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   ))}

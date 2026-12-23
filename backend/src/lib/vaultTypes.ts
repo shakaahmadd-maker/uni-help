@@ -635,13 +635,42 @@ export function getVaultFileSizeBytes(fileUrl?: string | null): number {
       const idx = fileUrl.indexOf("base64,");
       if (idx !== -1) {
         const b64 = fileUrl.slice(idx + 7);
-        return Math.floor((b64.length * 3) / 4);
+        const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+        return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
       }
     }
   } catch {
     return 0;
   }
   return 0;
+}
+
+/**
+ * Strips raw base64 `data:...` blobs from document records before sending JSON API responses,
+ * while preserving the exact `fileSizeBytes` count. Binary bytes are only served via
+ * dedicated `/download` endpoints and internal AI/OCR readers.
+ */
+export function sanitizeDocForClient(doc: VaultDocRecord): VaultDocRecord {
+  const computedSize =
+    typeof doc.fileSizeBytes === "number" && doc.fileSizeBytes > 0
+      ? doc.fileSizeBytes
+      : getVaultFileSizeBytes(doc.fileUrl);
+  const safeFileUrl =
+    typeof doc.fileUrl === "string" && doc.fileUrl.startsWith("data:") ? "" : doc.fileUrl;
+  return {
+    ...doc,
+    fileUrl: safeFileUrl,
+    fileSizeBytes: computedSize,
+  };
+}
+
+export function sanitizeProfileForClient(profile: VaultProfileRecord): VaultProfileRecord {
+  return {
+    ...profile,
+    documents: Array.isArray(profile.documents)
+      ? profile.documents.map(sanitizeDocForClient)
+      : [],
+  };
 }
 
 function extensionForMime(mimeType: string, fileName: string): string {
@@ -693,7 +722,7 @@ export function saveVaultFileBuffer(params: {
   fileName: string;
   mimeType: string;
   buffer: Buffer;
-}): { fileUrl: string; safeFileName: string } {
+}): { fileUrl: string; safeFileName: string; resolvedMimeType: string } {
   let mime = String(params.mimeType || "").toLowerCase().split(";")[0].trim();
   if (mime === "image/pjpeg") mime = "image/jpeg";
   if (mime === "image/x-png") mime = "image/png";
@@ -730,6 +759,7 @@ export function saveVaultFileBuffer(params: {
     return {
       fileUrl: `data:${mime};base64,${params.buffer.toString("base64")}`,
       safeFileName,
+      resolvedMimeType: mime,
     };
   }
 
@@ -746,6 +776,7 @@ export function saveVaultFileBuffer(params: {
   return {
     fileUrl: `${STORAGE_PREFIX}${storageKey}`,
     safeFileName,
+    resolvedMimeType: mime,
   };
 }
 

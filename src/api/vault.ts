@@ -467,7 +467,7 @@ export const vaultApi = {
       safeMeta.email = profileMeta.email.trim().slice(0, 150);
     }
     if (profileMeta?.phone && profileMeta.phone.trim()) {
-      safeMeta.phone = profileMeta.phone.trim().slice(0, 38);
+      safeMeta.phone = profileMeta.phone.trim().slice(0, 120);
     }
     return apiRequest<{ uploaded: StudentVaultDocItem[]; profile: StudentVaultProfileDetail }>(
       `/api/admin/vault/${encodeURIComponent(id)}/documents`,
@@ -606,8 +606,11 @@ export const vaultApi = {
     );
   },
 
-  async deleteCounselorDocument(studentId: string, docId: string): Promise<{ deletedId: string }> {
-    return apiRequest<{ deletedId: string }>(
+  async deleteCounselorDocument(
+    studentId: string,
+    docId: string
+  ): Promise<{ deletedId: string; profile?: StudentVaultProfileDetail | null }> {
+    return apiRequest<{ deletedId: string; profile?: StudentVaultProfileDetail | null }>(
       `/api/admin/vault/${encodeURIComponent(studentId)}/documents/${encodeURIComponent(docId)}`,
       { method: "DELETE" }
     );
@@ -791,10 +794,15 @@ export const vaultApi = {
       mimeType: string;
       base64Data: string;
     }>
-  ): Promise<{ uploaded: StudentVaultDocItem[] }> {
+  ): Promise<{ uploaded: StudentVaultDocItem[]; documents?: StudentVaultDocItem[] }> {
+    const sanitizedFiles = files.map((f) => ({
+      ...f,
+      fileName: (f.fileName || "document").slice(0, 190),
+      mimeType: (f.mimeType || "application/octet-stream").slice(0, 120),
+    }));
     return apiRequest(`/api/vault/student/${encodeURIComponent(studentId)}/documents`, {
       method: "POST",
-      body: JSON.stringify({ email, files }),
+      body: JSON.stringify({ email, files: sanitizedFiles }),
     });
   },
 
@@ -802,7 +810,7 @@ export const vaultApi = {
     studentId: string,
     docId: string,
     email: string
-  ): Promise<{ deletedId: string }> {
+  ): Promise<{ deletedId: string; documents?: StudentVaultDocItem[] }> {
     return apiRequest(
       `/api/vault/student/${encodeURIComponent(studentId)}/documents/${encodeURIComponent(docId)}?email=${encodeURIComponent(email)}`,
       { method: "DELETE" }
