@@ -162,6 +162,14 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
     : meta.timeline;
   const followUp =
     row.followUp !== undefined ? normalizeFollowUp(row.followUp) : meta.followUp;
+  const portalPinHash =
+    row.portalPinHash !== undefined ? row.portalPinHash : meta.portalPinHash || null;
+  const portalPinUpdatedAt =
+    row.portalPinUpdatedAt !== undefined
+      ? row.portalPinUpdatedAt
+      : meta.portalPinUpdatedAt || null;
+  const portalLocked =
+    row.portalLocked !== undefined ? Boolean(row.portalLocked) : Boolean(meta.portalLocked);
 
   return {
     id: row.id,
@@ -181,6 +189,14 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
     timeline,
     followUp,
     readiness: computeCoreReadiness(documents, naDocTypes),
+    portalAccess: {
+      hasPin: Boolean(portalPinHash),
+      pinUpdatedAt: portalPinUpdatedAt,
+      locked: portalLocked,
+    },
+    portalPinHash,
+    portalPinUpdatedAt,
+    portalLocked,
     status: row.status === "verified" ? "verified" : "draft",
     updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt),
     documents,
@@ -276,6 +292,39 @@ export const vaultStore = {
     return found ? mapPrismaProfile(found) : null;
   },
 
+  async findProfileByIdentifier(identifier: string): Promise<VaultProfileRecord | null> {
+    const clean = String(identifier || "").trim();
+    if (!clean) return null;
+    const lower = clean.toLowerCase();
+
+    if (getIsDatabaseConfigured()) {
+      await ensureVaultTables();
+      try {
+        const row = await (prisma as any).studentVaultProfile.findFirst({
+          where: {
+            OR: [
+              { studentId: { equals: clean, mode: "insensitive" } },
+              { email: { equals: lower, mode: "insensitive" } },
+            ],
+          },
+          include: { documents: { orderBy: { uploadedAt: "desc" } } },
+        });
+        return row ? mapPrismaProfile(row) : null;
+      } catch (err) {
+        console.warn("[VaultStore] Prisma findProfileByIdentifier fallback:", err);
+      }
+    }
+
+    const db = readFallbackVaultDb();
+    const found =
+      db.profiles.find(
+        (p) =>
+          (p.studentId || "").toLowerCase().trim() === lower ||
+          (p.email || "").toLowerCase().trim() === lower
+      ) || null;
+    return found ? mapPrismaProfile(found) : null;
+  },
+
   async upsertProfile(params: {
     studentId: string;
     fullName: string;
@@ -287,6 +336,9 @@ export const vaultStore = {
     visaMilestones?: VisaMilestones;
     timeline?: CaseTimelineEntry[];
     followUp?: FollowUpReminder | null;
+    portalPinHash?: string | null;
+    portalPinUpdatedAt?: string | null;
+    portalLocked?: boolean;
     status?: "draft" | "verified";
     userId?: string | null;
   }): Promise<VaultProfileRecord> {
@@ -325,6 +377,18 @@ export const vaultStore = {
           params.followUp !== undefined
             ? normalizeFollowUp(params.followUp)
             : existingMeta.followUp,
+        portalPinHash:
+          params.portalPinHash !== undefined
+            ? params.portalPinHash
+            : existingMeta.portalPinHash || null,
+        portalPinUpdatedAt:
+          params.portalPinUpdatedAt !== undefined
+            ? params.portalPinUpdatedAt
+            : existingMeta.portalPinUpdatedAt || null,
+        portalLocked:
+          params.portalLocked !== undefined
+            ? Boolean(params.portalLocked)
+            : Boolean(existingMeta.portalLocked),
       };
       const mergedExtracted = normalizeExtractedJson(
         {
@@ -418,6 +482,20 @@ export const vaultStore = {
         visaMilestones: nextMilestones,
         timeline: nextTimeline,
         followUp: nextFollowUp,
+        portalPinHash:
+          params.portalPinHash !== undefined
+            ? params.portalPinHash
+            : current.portalPinHash ?? existingMeta.portalPinHash ?? null,
+        portalPinUpdatedAt:
+          params.portalPinUpdatedAt !== undefined
+            ? params.portalPinUpdatedAt
+            : current.portalPinUpdatedAt ?? existingMeta.portalPinUpdatedAt ?? null,
+        portalLocked:
+          params.portalLocked !== undefined
+            ? Boolean(params.portalLocked)
+            : current.portalLocked !== undefined
+            ? Boolean(current.portalLocked)
+            : Boolean(existingMeta.portalLocked),
         status: params.status ? status : current.status,
         updatedAt: now,
       };
@@ -450,6 +528,9 @@ export const vaultStore = {
       visaMilestones: nextMilestones,
       timeline: nextTimeline,
       followUp: nextFollowUp,
+      portalPinHash: params.portalPinHash ?? null,
+      portalPinUpdatedAt: params.portalPinUpdatedAt ?? null,
+      portalLocked: Boolean(params.portalLocked),
       status,
       updatedAt: now,
       documents: [],
@@ -828,7 +909,12 @@ export const vaultStore = {
 
   async addTimelineEntry(
     idOrStudentId: string,
-    entry: { tag?: CaseTimelineTag | string; text: string; author?: string }
+    entry: {
+      tag?: CaseTimelineTag | string;
+      text: string;
+      author?: string;
+      studentVisible?: boolean;
+    }
   ): Promise<VaultProfileRecord | null> {
     const profile = await this.findProfile(idOrStudentId);
     if (!profile) return null;
@@ -841,6 +927,7 @@ export const vaultStore = {
       text: cleanText,
       createdAt: new Date().toISOString(),
       author: entry.author ? String(entry.author).trim().slice(0, 120) : undefined,
+      studentVisible: entry.studentVisible === false ? false : true,
     };
 
     const nextTimeline = [tlItem, ...(profile.timeline || [])].slice(0, 200);
@@ -855,6 +942,53 @@ export const vaultStore = {
       visaMilestones: profile.visaMilestones,
       timeline: nextTimeline,
       followUp: profile.followUp,
+      status: profile.status,
+    });
+  },
+
+  async setStudentPortalAccess(
+    idOrStudentId: string,
+    params: {
+      pinHash?: string | null;
+      pinUpdatedAt?: string | null;
+      locked?: boolean;
+      timelineNote?: string;
+      author?: string;
+    }
+  ): Promise<VaultProfileRecord | null> {
+    const profile = await this.findProfile(idOrStudentId);
+    if (!profile) return null;
+
+    let nextTimeline = profile.timeline || [];
+    if (params.timelineNote) {
+      nextTimeline = [
+        {
+          id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+          tag: "General" as CaseTimelineTag,
+          text: params.timelineNote,
+          createdAt: new Date().toISOString(),
+          author: params.author || "Counselor",
+          studentVisible: false, // Security audit entries stay internal-only
+        },
+        ...nextTimeline,
+      ].slice(0, 200);
+    }
+
+    return this.upsertProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: profile.extractedJson,
+      naDocTypes: profile.naDocTypes,
+      applicationLogs: profile.applicationLogs,
+      visaMilestones: profile.visaMilestones,
+      timeline: nextTimeline,
+      followUp: profile.followUp,
+      portalPinHash: params.pinHash !== undefined ? params.pinHash : profile.portalPinHash,
+      portalPinUpdatedAt:
+        params.pinUpdatedAt !== undefined ? params.pinUpdatedAt : profile.portalPinUpdatedAt,
+      portalLocked: params.locked !== undefined ? params.locked : profile.portalLocked,
       status: profile.status,
     });
   },

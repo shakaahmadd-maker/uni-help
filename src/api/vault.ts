@@ -56,6 +56,13 @@ export interface CaseTimelineEntry {
   text: string;
   createdAt: string;
   author?: string;
+  studentVisible?: boolean;
+}
+
+export interface PortalAccessMeta {
+  hasPin: boolean;
+  pinUpdatedAt?: string | null;
+  locked: boolean;
 }
 
 export interface FollowUpReminder {
@@ -299,6 +306,7 @@ export interface StudentVaultSummary {
   readiness?: VaultReadinessSummary;
   naDocTypes?: VaultDocType[];
   applicationCount?: number;
+  portalAccess?: PortalAccessMeta;
   updatedAt: string;
 }
 
@@ -315,9 +323,80 @@ export interface StudentVaultProfileDetail {
   timeline?: CaseTimelineEntry[];
   followUp?: FollowUpReminder | null;
   readiness?: VaultReadinessSummary;
+  portalAccess?: PortalAccessMeta;
   status: "draft" | "verified";
   updatedAt: string;
   documents: StudentVaultDocItem[];
+}
+
+export interface StudentPortalApplicationItem {
+  id: string;
+  university: string;
+  program: string;
+  country: string;
+  intake: string;
+  portalType: string;
+  forwardedDate: string;
+  deadline: string;
+  appliedAt: string;
+  status: ApplicationStatus;
+}
+
+export interface StudentPortalTimelineItem {
+  id: string;
+  tag: CaseTimelineTag;
+  text: string;
+  createdAt: string;
+  author: string;
+}
+
+export interface StudentPortalProfileReview {
+  fullName: string;
+  surname: string;
+  givenNames: string;
+  dob: string;
+  placeOfBirth: string;
+  gender: string;
+  nationality: string;
+  passportNumber: string;
+  passportExpiry: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  postalCode: string;
+  country: string;
+  targetDegree: string;
+  bachelorDegree: string;
+  bachelorUniversity: string;
+  bachelorDates: string;
+  cgpa: string;
+  graduationYear: string;
+  mastersDegree: string;
+  mastersUniversity: string;
+  highSchool: string;
+  matricSsc: string;
+  ieltsOverall: string;
+  ieltsBands: string;
+  otherTestScores: string;
+}
+
+export interface StudentPortalDashboardData {
+  id: string;
+  studentId: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  status: "draft" | "verified";
+  updatedAt: string;
+  readiness: VaultReadinessSummary;
+  naDocTypes: VaultDocType[];
+  visaMilestones: VisaMilestones;
+  followUp: FollowUpReminder | null;
+  applications: StudentPortalApplicationItem[];
+  timeline: StudentPortalTimelineItem[];
+  documents: StudentVaultDocItem[];
+  profile: StudentPortalProfileReview;
 }
 
 export interface ExtensionApiTokenItem {
@@ -595,7 +674,7 @@ export const vaultApi = {
 
   async addTimelineNote(
     studentId: string,
-    payload: { tag: CaseTimelineTag; text: string }
+    payload: { tag: CaseTimelineTag; text: string; studentVisible?: boolean }
   ): Promise<StudentVaultProfileDetail> {
     return apiRequest<StudentVaultProfileDetail>(
       `/api/admin/vault/${encodeURIComponent(studentId)}/timeline`,
@@ -604,6 +683,24 @@ export const vaultApi = {
         body: JSON.stringify(payload),
       }
     );
+  },
+
+  async manageStudentPortalPin(
+    studentId: string,
+    action: "generate" | "lock" | "unlock" = "generate"
+  ): Promise<{
+    pin?: string;
+    portalAccess: PortalAccessMeta;
+    profile: StudentVaultProfileDetail;
+  }> {
+    return apiRequest<{
+      pin?: string;
+      portalAccess: PortalAccessMeta;
+      profile: StudentVaultProfileDetail;
+    }>(`/api/admin/vault/${encodeURIComponent(studentId)}/portal-pin`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
   },
 
   async deleteCounselorDocument(
@@ -764,56 +861,127 @@ export const vaultApi = {
     URL.revokeObjectURL(url);
   },
 
-  // Student Self-Service Portal (/my-documents)
-  async studentLookup(payload: {
-    email: string;
-    fullName: string;
-    phone?: string;
-    studentId?: string;
-  }): Promise<{
-    id: string;
-    studentId: string;
-    fullName: string;
-    email: string;
-    status: string;
-    updatedAt: string;
-    documents: StudentVaultDocItem[];
-  }> {
-    return apiRequest("/api/vault/student/lookup", {
+  // Student Portal Dashboard (/my-documents) — PIN auth + in-memory Bearer token
+  async studentPortalLogin(payload: {
+    identifier: string;
+    pin: string;
+  }): Promise<{ token: string; student: StudentPortalDashboardData }> {
+    const base = getApiBase();
+    const resp = await fetch(`${base}/api/vault/student/login`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || json.success === false) {
+      const err: any = new Error(
+        json?.error?.message || json?.message || `Sign in failed (HTTP ${resp.status})`
+      );
+      err.status = resp.status;
+      err.code = json?.error?.code;
+      throw err;
+    }
+    return (json.data ?? json) as { token: string; student: StudentPortalDashboardData };
   },
 
-  async uploadStudentDocuments(
-    studentId: string,
-    email: string,
+  async getStudentPortalDashboard(studentToken: string): Promise<StudentPortalDashboardData> {
+    const base = getApiBase();
+    const resp = await fetch(`${base}/api/vault/student/me`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${studentToken}` },
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || json.success === false) {
+      const err: any = new Error(
+        json?.error?.message || json?.message || `Unable to refresh portal (HTTP ${resp.status})`
+      );
+      err.status = resp.status;
+      err.code = json?.error?.code;
+      throw err;
+    }
+    return (json.data ?? json) as StudentPortalDashboardData;
+  },
+
+  async uploadStudentPortalDocuments(
+    studentToken: string,
     files: Array<{
       docType: VaultDocType;
       fileName: string;
       mimeType: string;
       base64Data: string;
     }>
-  ): Promise<{ uploaded: StudentVaultDocItem[]; documents?: StudentVaultDocItem[] }> {
+  ): Promise<{ uploaded: StudentVaultDocItem[]; student: StudentPortalDashboardData }> {
+    const base = getApiBase();
     const sanitizedFiles = files.map((f) => ({
       ...f,
       fileName: (f.fileName || "document").slice(0, 190),
       mimeType: (f.mimeType || "application/octet-stream").slice(0, 120),
     }));
-    return apiRequest(`/api/vault/student/${encodeURIComponent(studentId)}/documents`, {
+    const resp = await fetch(`${base}/api/vault/student/me/documents`, {
       method: "POST",
-      body: JSON.stringify({ email, files: sanitizedFiles }),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${studentToken}`,
+      },
+      body: JSON.stringify({ files: sanitizedFiles }),
     });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || json.success === false) {
+      const err: any = new Error(
+        json?.error?.message || json?.message || `Upload failed (HTTP ${resp.status})`
+      );
+      err.status = resp.status;
+      err.code = json?.error?.code;
+      throw err;
+    }
+    return (json.data ?? json) as {
+      uploaded: StudentVaultDocItem[];
+      student: StudentPortalDashboardData;
+    };
   },
 
-  async deleteStudentDocument(
-    studentId: string,
-    docId: string,
-    email: string
-  ): Promise<{ deletedId: string; documents?: StudentVaultDocItem[] }> {
-    return apiRequest(
-      `/api/vault/student/${encodeURIComponent(studentId)}/documents/${encodeURIComponent(docId)}?email=${encodeURIComponent(email)}`,
-      { method: "DELETE" }
+  async deleteStudentPortalDocument(
+    studentToken: string,
+    docId: string
+  ): Promise<{ deletedId: string; student: StudentPortalDashboardData }> {
+    const base = getApiBase();
+    const resp = await fetch(
+      `${base}/api/vault/student/me/documents/${encodeURIComponent(docId)}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${studentToken}` },
+      }
     );
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || json.success === false) {
+      const err: any = new Error(
+        json?.error?.message || json?.message || `Delete failed (HTTP ${resp.status})`
+      );
+      err.status = resp.status;
+      err.code = json?.error?.code;
+      throw err;
+    }
+    return (json.data ?? json) as { deletedId: string; student: StudentPortalDashboardData };
+  },
+
+  async fetchStudentPortalDocumentBlob(
+    studentToken: string,
+    docId: string
+  ): Promise<{ blob: Blob; contentType: string }> {
+    const base = getApiBase();
+    const resp = await fetch(
+      `${base}/api/vault/student/me/documents/${encodeURIComponent(docId)}/download`,
+      {
+        headers: { Authorization: `Bearer ${studentToken}` },
+      }
+    );
+    if (!resp.ok) {
+      const err: any = new Error(`Could not load document (HTTP ${resp.status})`);
+      err.status = resp.status;
+      throw err;
+    }
+    const contentType = resp.headers.get("Content-Type") || "application/octet-stream";
+    const blob = await resp.blob();
+    return { blob, contentType };
   },
 };

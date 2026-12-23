@@ -37,6 +37,13 @@ import {
   validateReleaseVersion,
   sanitizeContentDispositionName,
   sanitizeDocForClient,
+  sanitizeProfileForClient,
+  generateStudentPortalPin,
+  hashStudentPortalPin,
+  verifyStudentPortalPin,
+  signStudentPortalToken,
+  verifyStudentPortalToken,
+  buildStudentPortalPayload,
   generateExtensionToken,
   hashExtensionToken,
   verifyTokenHashSafe,
@@ -304,7 +311,7 @@ function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
     : [];
   const followUp = normalizeFollowUp(profile.followUp);
 
-  return {
+  return sanitizeProfileForClient({
     ...profile,
     documents: docs,
     naDocTypes,
@@ -313,7 +320,12 @@ function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
     timeline,
     followUp,
     readiness: computeCoreReadiness(docs, naDocTypes),
-  };
+    portalAccess: {
+      hasPin: Boolean(profile.portalPinHash),
+      pinUpdatedAt: profile.portalPinUpdatedAt || null,
+      locked: Boolean(profile.portalLocked),
+    },
+  });
 }
 
 function upsertLocalProfile(params: {
@@ -850,6 +862,7 @@ app.get("/api/admin/vault", requireAdminSession, (_req: Request, res: Response) 
         readiness: p.readiness,
         naDocTypes: p.naDocTypes || [],
         applicationCount: (p.applicationLogs || []).length,
+        portalAccess: p.portalAccess || { hasPin: false, pinUpdatedAt: null, locked: false },
         updatedAt: p.updatedAt,
       };
     });
@@ -1427,11 +1440,94 @@ app.post(
       text,
       createdAt: now,
       author: (req as any).adminSession?.email || "Counselor",
+      studentVisible: req.body?.studentVisible === false ? false : true,
     };
     target.timeline = [tlItem, ...(target.timeline || [])].slice(0, 200);
     target.updatedAt = now;
     writeFallbackVaultDb(db);
     return res.status(201).json({ success: true, data: enrichLocalProfile(target) });
+  }
+);
+
+app.post(
+  "/api/admin/vault/:id/portal-pin",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const action = String(req.body?.action || "generate").toLowerCase();
+    if (!["generate", "lock", "unlock"].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Invalid portal PIN action." },
+      });
+    }
+
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+
+    const now = new Date().toISOString();
+    const actor = (req as any).adminSession?.email || "Counselor";
+
+    if (action === "lock" || action === "unlock") {
+      const nextLocked = action === "lock";
+      target.portalLocked = nextLocked;
+      target.timeline = [
+        {
+          id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+          tag: "General" as const,
+          text: nextLocked
+            ? "Paused student portal access (portal locked)."
+            : "Re-enabled student portal access (portal unlocked).",
+          createdAt: now,
+          author: actor,
+          studentVisible: false,
+        },
+        ...(target.timeline || []),
+      ].slice(0, 200);
+      target.updatedAt = now;
+      writeFallbackVaultDb(db);
+      const safe = enrichLocalProfile(target);
+      return res.json({
+        success: true,
+        data: {
+          portalAccess: safe.portalAccess,
+          profile: safe,
+        },
+      });
+    }
+
+    const rawPin = generateStudentPortalPin();
+    target.portalPinHash = hashStudentPortalPin(rawPin);
+    target.portalPinUpdatedAt = now;
+    target.portalLocked = false;
+    target.timeline = [
+      {
+        id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+        tag: "General" as const,
+        text: "Generated a new 6-digit Student Portal access PIN.",
+        createdAt: now,
+        author: actor,
+        studentVisible: false,
+      },
+      ...(target.timeline || []),
+    ].slice(0, 200);
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    const safe = enrichLocalProfile(target);
+    return res.status(201).json({
+      success: true,
+      data: {
+        pin: rawPin,
+        portalAccess: safe.portalAccess,
+        profile: safe,
+      },
+    });
   }
 );
 
@@ -1866,88 +1962,170 @@ app.delete(
 );
 
 // ==========================================
-// API: STUDENT SELF-UPLOAD PORTAL (/my-documents)
+// API: STUDENT PORTAL DASHBOARD (/my-documents)
+// Secured by Student ID/Email + Counselor-Issued PIN
 // ==========================================
-app.post("/api/vault/student/lookup", (req: Request, res: Response) => {
-  const email = String(req.body?.email || "").toLowerCase().trim();
-  const fullName = String(req.body?.fullName || "").trim();
-  const phone = String(req.body?.phone || "").trim();
-  const studentId = String(req.body?.studentId || "").trim();
-  if (!email || !email.includes("@") || fullName.length < 2) {
+const localStudentLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkLocalStudentLoginRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const key = ip || "unknown";
+  const record = localStudentLoginAttempts.get(key);
+  if (!record || record.resetAt < now) {
+    localStudentLoginAttempts.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  record.count += 1;
+  return record.count <= 15;
+}
+
+function resolveLocalAuthenticatedStudent(
+  req: Request,
+  res: Response
+): { db: ReturnType<typeof readFallbackVaultDb>; target: VaultProfileRecord } | null {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const authHeader = String(req.headers.authorization || "");
+  if (!authHeader.startsWith("Bearer ")) {
+    res.status(401).json({
+      success: false,
+      error: { code: "UNAUTHORIZED", message: "Please sign in with your Student ID/Email and PIN." },
+    });
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  const decoded = verifyStudentPortalToken(token);
+  if (!decoded) {
+    res.status(401).json({
+      success: false,
+      error: { code: "SESSION_EXPIRED", message: "Your portal session has expired. Please sign in again." },
+    });
+    return null;
+  }
+
+  const db = readFallbackVaultDb();
+  const target = db.profiles.find((p) => p.id === decoded.profileId && p.studentId === decoded.studentId);
+  if (
+    !target ||
+    !target.portalPinHash ||
+    target.portalPinUpdatedAt !== decoded.pinUpdatedAt
+  ) {
+    res.status(401).json({
+      success: false,
+      error: {
+        code: "SESSION_INVALIDATED",
+        message: "Your access PIN was updated by your counselor. Please sign in with your new PIN.",
+      },
+    });
+    return null;
+  }
+
+  if (target.portalLocked) {
+    res.status(403).json({
+      success: false,
+      error: {
+        code: "PORTAL_LOCKED",
+        message: "Portal access is currently paused. Please contact your Uni Help counselor.",
+      },
+    });
+    return null;
+  }
+
+  return { db, target };
+}
+
+app.post("/api/vault/student/login", (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  const clientIp = String(req.ip || req.socket.remoteAddress || "local");
+  if (!checkLocalStudentLoginRateLimit(clientIp)) {
+    return res.status(429).json({
+      success: false,
+      error: {
+        code: "TOO_MANY_REQUESTS",
+        message: "Too many sign-in attempts. Please wait 15 minutes and try again.",
+      },
+    });
+  }
+
+  const identifier = String(req.body?.identifier || "").trim();
+  const pin = String(req.body?.pin || "").trim();
+  if (identifier.length < 2 || pin.length < 4) {
     return res.status(400).json({
       success: false,
-      error: { code: "VALIDATION_ERROR", message: "Enter your full name and valid email address." },
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Please enter your Student ID or email address and your 6-digit access PIN.",
+      },
     });
   }
+
+  const lower = identifier.toLowerCase();
   const db = readFallbackVaultDb();
-  let profile = db.profiles.find((p) => (p.email || "").toLowerCase().trim() === email);
-  if (!profile && studentId) {
-    const byId = db.profiles.find((p) => p.studentId === studentId || p.id === studentId);
-    if (byId && (!byId.email || byId.email.toLowerCase().trim() === email)) {
-      if (!byId.email) {
-        byId.email = email;
-        byId.updatedAt = new Date().toISOString();
-        writeFallbackVaultDb(db);
-      }
-      profile = byId;
-    }
-  }
-  if (!profile) {
-    const genId =
-      studentId ||
-      `STU-${email.split("@")[0].replace(/[^a-z0-9]/gi, "").slice(0, 12).toUpperCase()}-${Date.now().toString().slice(-4)}`;
-    profile = upsertLocalProfile({
-      studentId: genId,
-      fullName,
-      email,
-      phone: phone || null,
+  const target = db.profiles.find(
+    (p) =>
+      (p.studentId || "").toLowerCase().trim() === lower ||
+      (p.email || "").toLowerCase().trim() === lower
+  );
+
+  if (!target || !target.portalPinHash || !verifyStudentPortalPin(pin, target.portalPinHash)) {
+    return res.status(401).json({
+      success: false,
+      error: {
+        code: "INVALID_CREDENTIALS",
+        message:
+          "Invalid Student ID/Email or access PIN. If you haven't received your PIN yet, ask your counselor on WhatsApp.",
+      },
     });
   }
-  const enriched = enrichLocalProfile(profile);
-  res.json({
+
+  if (target.portalLocked) {
+    return res.status(403).json({
+      success: false,
+      error: {
+        code: "PORTAL_LOCKED",
+        message: "Your portal access is currently paused. Please contact your Uni Help counselor.",
+      },
+    });
+  }
+
+  const pinUpdatedAt = target.portalPinUpdatedAt || target.updatedAt;
+  const token = signStudentPortalToken({
+    profileId: target.id,
+    studentId: target.studentId,
+    pinUpdatedAt,
+  });
+
+  return res.json({
     success: true,
     data: {
-      id: enriched.id,
-      studentId: enriched.studentId,
-      fullName: enriched.fullName,
-      email: enriched.email || email,
-      status: enriched.status,
-      updatedAt: enriched.updatedAt,
-      documents: enriched.documents.map((d) => ({
-        id: d.id,
-        docType: d.docType,
-        fileName: d.fileName,
-        mimeType: d.mimeType,
-        fileSizeBytes: d.fileSizeBytes || 0,
-        uploadedBy: d.uploadedBy,
-        uploadedAt: d.uploadedAt,
-      })),
+      token,
+      student: buildStudentPortalPayload(enrichLocalProfile(target)),
     },
   });
 });
 
-app.post("/api/vault/student/:studentId/documents", (req: Request, res: Response) => {
+app.get("/api/vault/student/me", (req: Request, res: Response) => {
+  const auth = resolveLocalAuthenticatedStudent(req, res);
+  if (!auth) return;
+  return res.json({
+    success: true,
+    data: buildStudentPortalPayload(enrichLocalProfile(auth.target)),
+  });
+});
+
+app.post("/api/vault/student/me/documents", (req: Request, res: Response) => {
   try {
-    const studentId = decodeURIComponent(String(req.params.studentId || "")).trim();
-    const email = String(req.body?.email || "").toLowerCase().trim();
+    const auth = resolveLocalAuthenticatedStudent(req, res);
+    if (!auth) return;
+    const { db, target } = auth;
     const files = Array.isArray(req.body?.files) ? req.body.files : [];
-    const db = readFallbackVaultDb();
-    const target = db.profiles.find((p) => p.id === studentId || p.studentId === studentId);
-    if (!target || !email || (target.email && target.email.toLowerCase().trim() !== email)) {
-      return res.status(403).json({
-        success: false,
-        error: { code: "FORBIDDEN", message: "Email does not match this student vault." },
-      });
-    }
     if (files.length === 0) {
       return res.status(400).json({
         success: false,
         error: { code: "VALIDATION_ERROR", message: "Provide at least one document file." },
       });
     }
-    if (!target.email) {
-      target.email = email;
-    }
+
     const uploaded = [];
     const replacedDocTypes = new Set<string>();
     const now = new Date().toISOString();
@@ -1996,22 +2174,28 @@ app.post("/api/vault/student/:studentId/documents", (req: Request, res: Response
         return true;
       });
     }
+    if (uploaded.length > 0) {
+      const names = uploaded.map((d) => d.fileName).slice(0, 3).join(", ");
+      const more = uploaded.length > 3 ? ` (+${uploaded.length - 3} more)` : "";
+      target.timeline = [
+        {
+          id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+          tag: "Document" as const,
+          text: `Uploaded ${uploaded.length} document${uploaded.length > 1 ? "s" : ""}: ${names}${more}.`,
+          createdAt: now,
+          author: target.fullName || "Student",
+          studentVisible: true,
+        },
+        ...(target.timeline || []),
+      ].slice(0, 200);
+    }
     target.updatedAt = now;
     writeFallbackVaultDb(db);
-    const enriched = enrichLocalProfile(target);
     return res.status(201).json({
       success: true,
       data: {
         uploaded,
-        documents: enriched.documents.map((d) => ({
-          id: d.id,
-          docType: d.docType,
-          fileName: d.fileName,
-          mimeType: d.mimeType,
-          fileSizeBytes: d.fileSizeBytes || 0,
-          uploadedBy: d.uploadedBy,
-          uploadedAt: d.uploadedAt,
-        })),
+        student: buildStudentPortalPayload(enrichLocalProfile(target)),
       },
     });
   } catch (err: any) {
@@ -2022,18 +2206,38 @@ app.post("/api/vault/student/:studentId/documents", (req: Request, res: Response
   }
 });
 
-app.delete("/api/vault/student/:studentId/documents/:docId", (req: Request, res: Response) => {
-  const studentId = decodeURIComponent(String(req.params.studentId || "")).trim();
-  const docId = String(req.params.docId || "").trim();
-  const email = String(req.query.email || req.body?.email || "").toLowerCase().trim();
-  const db = readFallbackVaultDb();
-  const target = db.profiles.find((p) => p.id === studentId || p.studentId === studentId);
-  if (!target || !email || (target.email || "").toLowerCase().trim() !== email) {
-    return res.status(403).json({
+app.get("/api/vault/student/me/documents/:docId/download", async (req: Request, res: Response) => {
+  try {
+    const auth = resolveLocalAuthenticatedStudent(req, res);
+    if (!auth) return;
+    const docId = String(req.params.docId || "").trim();
+    const doc = auth.target.documents.find((d) => d.id === docId);
+    if (!doc) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Document not found." },
+      });
+    }
+    const buffer = await readVaultFileBuffer(doc.fileUrl);
+    const safeName = sanitizeContentDispositionName(doc.fileName);
+    res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
+    res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
+    res.setHeader("Content-Length", String(buffer.length));
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.send(buffer);
+  } catch (err: any) {
+    return res.status(500).json({
       success: false,
-      error: { code: "FORBIDDEN", message: "Not authorized to modify this vault." },
+      error: { code: "DOWNLOAD_FAILED", message: err?.message || "Failed to read document" },
     });
   }
+});
+
+app.delete("/api/vault/student/me/documents/:docId", (req: Request, res: Response) => {
+  const auth = resolveLocalAuthenticatedStudent(req, res);
+  if (!auth) return;
+  const { db, target } = auth;
+  const docId = String(req.params.docId || "").trim();
   const idx = target.documents.findIndex((d) => d.id === docId);
   if (idx === -1) {
     return res.status(404).json({
@@ -2044,27 +2248,31 @@ app.delete("/api/vault/student/:studentId/documents/:docId", (req: Request, res:
   if (target.documents[idx].uploadedBy !== "student") {
     return res.status(403).json({
       success: false,
-      error: { code: "FORBIDDEN", message: "Only counselors can remove counselor-uploaded files." },
+      error: {
+        code: "FORBIDDEN",
+        message: "Counselor-uploaded documents can only be removed by your counselor.",
+      },
     });
   }
   const removed = target.documents.splice(idx, 1)[0];
   target.updatedAt = new Date().toISOString();
   writeFallbackVaultDb(db);
   deleteVaultFileFromDisk(removed.fileUrl);
-  const enriched = enrichLocalProfile(target);
-  res.json({
+  return res.json({
     success: true,
     data: {
       deletedId: docId,
-      documents: enriched.documents.map((d) => ({
-        id: d.id,
-        docType: d.docType,
-        fileName: d.fileName,
-        mimeType: d.mimeType,
-        fileSizeBytes: d.fileSizeBytes || 0,
-        uploadedBy: d.uploadedBy,
-        uploadedAt: d.uploadedAt,
-      })),
+      student: buildStudentPortalPayload(enrichLocalProfile(target)),
+    },
+  });
+});
+
+app.post("/api/vault/student/lookup", (_req: Request, res: Response) => {
+  return res.status(410).json({
+    success: false,
+    error: {
+      code: "PIN_REQUIRED",
+      message: "Please refresh the page and sign in using your Student ID or Email and counselor-issued 6-digit PIN.",
     },
   });
 });

@@ -82,6 +82,21 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Strict brute-force rate limiter specifically for 6-digit student portal PIN login
+const studentLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: {
+    success: false,
+    error: {
+      code: "TOO_MANY_REQUESTS",
+      message: "Too many sign-in attempts. Please wait 15 minutes and try again.",
+    },
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // Dedicated generous rate limiter for student self-service document vault uploads & deletes
 const studentVaultLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -106,6 +121,7 @@ app.use("/api/admin/credentials", adminsRouter);
 app.use("/api/admin/vault", adminVaultRouter);
 app.use("/api/admin/extension-tokens", extensionTokensRouter);
 app.use("/api/admin/extension/releases", extensionReleasesAdminRouter);
+app.use("/api/vault/student/login", studentLoginLimiter);
 app.use("/api/vault", studentVaultLimiter, studentVaultRouter);
 app.use("/api/extension", extensionRouter);
 

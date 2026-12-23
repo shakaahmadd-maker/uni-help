@@ -17,6 +17,13 @@ import {
   sanitizeContentDispositionName,
   sanitizeDocForClient,
   sanitizeProfileForClient,
+  generateStudentPortalPin,
+  hashStudentPortalPin,
+  verifyStudentPortalPin,
+  signStudentPortalToken,
+  verifyStudentPortalToken,
+  buildStudentPortalPayload,
+  VaultProfileRecord,
 } from "../lib/vaultStorage.js";
 import { extractStudentProfileWithGemini } from "../lib/geminiVault.js";
 import { quickReadStudentDocuments } from "../lib/lightweightCvReader.js";
@@ -98,6 +105,11 @@ const patchApplicationLogSchema = z.object({
 const timelineNoteSchema = z.object({
   tag: z.enum(["General", "Application", "Document", "Visa"]).optional().default("General"),
   text: z.string().min(1).max(1000),
+  studentVisible: z.boolean().optional().default(true),
+});
+
+const portalPinActionSchema = z.object({
+  action: z.enum(["generate", "lock", "unlock"]).optional().default("generate"),
 });
 
 const uploadFileItemSchema = z.object({
@@ -147,6 +159,7 @@ adminVaultRouter.get("/", async (_req: Request, res: Response) => {
         readiness: p.readiness,
         naDocTypes: p.naDocTypes || [],
         applicationCount: (p.applicationLogs || []).length,
+        portalAccess: p.portalAccess || { hasPin: false, pinUpdatedAt: null, locked: false },
         updatedAt: p.updatedAt,
       })),
     });
@@ -736,6 +749,7 @@ adminVaultRouter.post("/:id/timeline", async (req: Request, res: Response) => {
       tag: parsed.data.tag,
       text: parsed.data.text,
       author: req.user?.email || "Counselor",
+      studentVisible: parsed.data.studentVisible,
     });
     if (!updated) {
       return res.status(404).json({
@@ -749,6 +763,87 @@ adminVaultRouter.post("/:id/timeline", async (req: Request, res: Response) => {
     return res.status(500).json({
       success: false,
       error: { code: "TIMELINE_FAILED", message: err?.message || "Failed to add timeline note" },
+    });
+  }
+});
+
+// POST /api/admin/vault/:id/portal-pin - Generate/reset 6-digit student portal PIN or lock/unlock access
+adminVaultRouter.post("/:id/portal-pin", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const parsed = portalPinActionSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Invalid portal PIN action." },
+      });
+    }
+
+    const existing = await vaultStore.findProfile(id);
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+
+    const actor = req.user?.email || "Counselor";
+    if (parsed.data.action === "lock" || parsed.data.action === "unlock") {
+      const nextLocked = parsed.data.action === "lock";
+      const updated = await vaultStore.setStudentPortalAccess(existing.studentId, {
+        locked: nextLocked,
+        timelineNote: nextLocked
+          ? "Paused student portal access (portal locked)."
+          : "Re-enabled student portal access (portal unlocked).",
+        author: actor,
+      });
+      if (!updated) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+        });
+      }
+      const safe = sanitizeProfileForClient(updated);
+      return res.json({
+        success: true,
+        data: {
+          portalAccess: safe.portalAccess,
+          profile: safe,
+        },
+      });
+    }
+
+    const rawPin = generateStudentPortalPin();
+    const pinHash = hashStudentPortalPin(rawPin);
+    const pinUpdatedAt = new Date().toISOString();
+    const updated = await vaultStore.setStudentPortalAccess(existing.studentId, {
+      pinHash,
+      pinUpdatedAt,
+      locked: false,
+      timelineNote: "Generated a new 6-digit Student Portal access PIN.",
+      author: actor,
+    });
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+
+    const safe = sanitizeProfileForClient(updated);
+    return res.status(201).json({
+      success: true,
+      data: {
+        pin: rawPin,
+        portalAccess: safe.portalAccess,
+        profile: safe,
+      },
+    });
+  } catch (err: any) {
+    console.error("[AdminVault] Portal PIN update failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "PORTAL_PIN_FAILED", message: err?.message || "Failed to update student portal PIN" },
     });
   }
 });
@@ -1050,16 +1145,18 @@ extensionTokensRouter.delete("/:id", async (req: Request, res: Response) => {
 });
 
 // ==========================================
-// 3. STUDENT SELF-SERVICE PORTAL ROUTER (/my-documents)
-// Mounted at /api/vault — reuses exact same StudentVaultDoc table
+// 3. STUDENT PORTAL DASHBOARD ROUTER (/my-documents)
+// Mounted at /api/vault — secured by Student ID/Email + Counselor-Issued PIN
 // ==========================================
 export const studentVaultRouter = Router();
+studentVaultRouter.use((_req: Request, res: Response, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  next();
+});
 
-const studentLookupSchema = z.object({
-  email: z.string().email(),
-  fullName: z.string().min(2).max(200),
-  phone: z.string().max(120).optional(),
-  studentId: z.string().max(120).optional(),
+const studentLoginSchema = z.object({
+  identifier: z.string().min(2).max(200),
+  pin: z.string().min(4).max(32),
 });
 
 function serializeStudentDocItem(d: any) {
@@ -1075,106 +1172,161 @@ function serializeStudentDocItem(d: any) {
   };
 }
 
-studentVaultRouter.post("/student/lookup", async (req: Request, res: Response) => {
+async function resolveAuthenticatedStudent(
+  req: Request,
+  res: Response
+): Promise<VaultProfileRecord | null> {
+  const authHeader = String(req.headers.authorization || "");
+  if (!authHeader.startsWith("Bearer ")) {
+    res.status(401).json({
+      success: false,
+      error: { code: "UNAUTHORIZED", message: "Please sign in with your Student ID/Email and PIN." },
+    });
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  const decoded = verifyStudentPortalToken(token);
+  if (!decoded) {
+    res.status(401).json({
+      success: false,
+      error: { code: "SESSION_EXPIRED", message: "Your portal session has expired. Please sign in again." },
+    });
+    return null;
+  }
+
+  const profile = await vaultStore.findProfile(decoded.profileId);
+  if (
+    !profile ||
+    profile.studentId !== decoded.studentId ||
+    !profile.portalPinHash ||
+    profile.portalPinUpdatedAt !== decoded.pinUpdatedAt
+  ) {
+    res.status(401).json({
+      success: false,
+      error: {
+        code: "SESSION_INVALIDATED",
+        message: "Your access PIN was updated by your counselor. Please sign in with your new PIN.",
+      },
+    });
+    return null;
+  }
+
+  if (profile.portalLocked) {
+    res.status(403).json({
+      success: false,
+      error: {
+        code: "PORTAL_LOCKED",
+        message: "Portal access is currently paused. Please contact your Uni Help counselor.",
+      },
+    });
+    return null;
+  }
+
+  return profile;
+}
+
+// POST /api/vault/student/login - Authenticate with Student ID or Email + Counselor-Issued PIN
+studentVaultRouter.post("/student/login", async (req: Request, res: Response) => {
   try {
-    const parsed = studentLookupSchema.safeParse(req.body);
+    const parsed = studentLoginSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
         success: false,
         error: {
           code: "VALIDATION_ERROR",
-          message: "Please provide your full name and valid email address.",
+          message: "Please enter your Student ID or email address and your 6-digit access PIN.",
         },
       });
     }
 
-    const emailLower = parsed.data.email.toLowerCase().trim();
-    let profile = await vaultStore.findProfileByEmail(emailLower);
-    if (!profile && parsed.data.studentId?.trim()) {
-      const byId = await vaultStore.findProfile(parsed.data.studentId.trim());
-      if (byId && (!byId.email || byId.email.toLowerCase().trim() === emailLower)) {
-        profile = byId;
-        // Persist the student's verified email onto counselor-created profiles missing an email
-        if (!byId.email) {
-          profile = await vaultStore.upsertProfile({
-            studentId: byId.studentId,
-            fullName: byId.fullName || parsed.data.fullName.trim(),
-            email: emailLower,
-            phone: byId.phone || parsed.data.phone?.trim() || null,
-          });
-        }
-      }
-    }
+    const identifier = parsed.data.identifier.trim();
+    const pin = parsed.data.pin.trim();
+    const profile = await vaultStore.findProfileByIdentifier(identifier);
 
-    if (!profile) {
-      const generatedStudentId =
-        parsed.data.studentId?.trim() ||
-        `STU-${emailLower.split("@")[0].replace(/[^a-z0-9]/gi, "").slice(0, 12).toUpperCase()}-${Date.now().toString().slice(-4)}`;
-      profile = await vaultStore.upsertProfile({
-        studentId: generatedStudentId,
-        fullName: parsed.data.fullName.trim(),
-        email: emailLower,
-        phone: parsed.data.phone?.trim() || null,
+    if (
+      !profile ||
+      !profile.portalPinHash ||
+      !verifyStudentPortalPin(pin, profile.portalPinHash)
+    ) {
+      return res.status(401).json({
+        success: false,
+        error: {
+          code: "INVALID_CREDENTIALS",
+          message:
+            "Invalid Student ID/Email or access PIN. If you haven't received your PIN yet, ask your counselor on WhatsApp.",
+        },
       });
     }
+
+    if (profile.portalLocked) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: "PORTAL_LOCKED",
+          message: "Your portal access is currently paused. Please contact your Uni Help counselor.",
+        },
+      });
+    }
+
+    const pinUpdatedAt = profile.portalPinUpdatedAt || profile.updatedAt;
+    const token = signStudentPortalToken({
+      profileId: profile.id,
+      studentId: profile.studentId,
+      pinUpdatedAt,
+    });
 
     return res.json({
       success: true,
       data: {
-        id: profile.id,
-        studentId: profile.studentId,
-        fullName: profile.fullName,
-        email: profile.email || emailLower,
-        status: profile.status,
-        updatedAt: profile.updatedAt,
-        documents: profile.documents.map(serializeStudentDocItem),
+        token,
+        student: buildStudentPortalPayload(profile),
       },
     });
   } catch (err: any) {
-    console.error("[StudentVault] Lookup failed:", err);
+    console.error("[StudentPortal] Login failed:", err);
     return res.status(500).json({
       success: false,
-      error: { code: "LOOKUP_FAILED", message: err?.message || "Unable to open student vault" },
+      error: { code: "LOGIN_FAILED", message: "Unable to sign in right now. Please try again." },
     });
   }
 });
 
-studentVaultRouter.post("/student/:studentId/documents", async (req: Request, res: Response) => {
+// GET /api/vault/student/me - Fetch live student portal dashboard
+studentVaultRouter.get("/student/me", async (req: Request, res: Response) => {
   try {
-    const studentId = decodeURIComponent(String(req.params.studentId || "")).trim();
-    const email = String(req.body?.email || "").toLowerCase().trim();
+    const profile = await resolveAuthenticatedStudent(req, res);
+    if (!profile) return;
+    return res.json({
+      success: true,
+      data: buildStudentPortalPayload(profile),
+    });
+  } catch (err: any) {
+    console.error("[StudentPortal] Fetch dashboard failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "FETCH_FAILED", message: "Unable to refresh your portal right now." },
+    });
+  }
+});
+
+// POST /api/vault/student/me/documents - Upload documents to authenticated student's vault
+studentVaultRouter.post("/student/me/documents", async (req: Request, res: Response) => {
+  try {
+    const profile = await resolveAuthenticatedStudent(req, res);
+    if (!profile) return;
+
     const parsed = uploadFilesSchema.safeParse(req.body);
-    if (!parsed.success || !email) {
-      const firstIssue = !parsed.success ? parsed.error.errors[0] : null;
+    if (!parsed.success) {
+      const firstIssue = parsed.error.errors[0];
       const hint = firstIssue
         ? `${firstIssue.path.join(".") || "payload"}: ${firstIssue.message}`
-        : "valid email and at least one document file required";
+        : "at least one valid document file required";
       return res.status(400).json({
         success: false,
         error: {
           code: "VALIDATION_ERROR",
           message: `Invalid document upload (${hint}).`,
         },
-      });
-    }
-
-    let profile = await vaultStore.findProfile(studentId);
-    if (!profile || (profile.email && profile.email.toLowerCase().trim() !== email)) {
-      return res.status(403).json({
-        success: false,
-        error: {
-          code: "FORBIDDEN",
-          message: "Email does not match this student document vault.",
-        },
-      });
-    }
-
-    if (!profile.email) {
-      profile = await vaultStore.upsertProfile({
-        studentId: profile.studentId,
-        fullName: profile.fullName,
-        email,
-        phone: profile.phone,
       });
     }
 
@@ -1216,8 +1368,9 @@ studentVaultRouter.post("/student/:studentId/documents", async (req: Request, re
       const more = uploaded.length > 3 ? ` (+${uploaded.length - 3} more)` : "";
       await vaultStore.addTimelineEntry(profile.studentId, {
         tag: "Document",
-        text: `Student uploaded ${uploaded.length} document${uploaded.length > 1 ? "s" : ""}: ${names}${more}.`,
-        author: profile.fullName || email,
+        text: `Uploaded ${uploaded.length} document${uploaded.length > 1 ? "s" : ""}: ${names}${more}.`,
+        author: profile.fullName || "Student",
+        studentVisible: true,
       });
     }
 
@@ -1226,11 +1379,11 @@ studentVaultRouter.post("/student/:studentId/documents", async (req: Request, re
       success: true,
       data: {
         uploaded,
-        documents: refreshed ? refreshed.documents.map(serializeStudentDocItem) : uploaded,
+        student: refreshed ? buildStudentPortalPayload(refreshed) : buildStudentPortalPayload(profile),
       },
     });
   } catch (err: any) {
-    console.error("[StudentVault] Student upload failed:", err);
+    console.error("[StudentPortal] Document upload failed:", err);
     return res.status(400).json({
       success: false,
       error: { code: "UPLOAD_FAILED", message: err?.message || "Failed to upload document" },
@@ -1238,22 +1391,49 @@ studentVaultRouter.post("/student/:studentId/documents", async (req: Request, re
   }
 });
 
-studentVaultRouter.delete(
-  "/student/:studentId/documents/:docId",
+// GET /api/vault/student/me/documents/:docId/download - Preview/download student's own vault document
+studentVaultRouter.get(
+  "/student/me/documents/:docId/download",
   async (req: Request, res: Response) => {
     try {
-      const studentId = decodeURIComponent(String(req.params.studentId || "")).trim();
-      const docId = String(req.params.docId || "").trim();
-      const email = String(req.query.email || req.body?.email || "").toLowerCase().trim();
+      const profile = await resolveAuthenticatedStudent(req, res);
+      if (!profile) return;
 
-      const profile = await vaultStore.findProfile(studentId);
-      if (!profile || !email || (profile.email || "").toLowerCase().trim() !== email) {
-        return res.status(403).json({
+      const docId = String(req.params.docId || "").trim();
+      const doc = await vaultStore.findDocument(docId);
+      if (!doc || doc.profileId !== profile.id) {
+        return res.status(404).json({
           success: false,
-          error: { code: "FORBIDDEN", message: "Not authorized to modify this vault." },
+          error: { code: "NOT_FOUND", message: "Document not found." },
         });
       }
 
+      const buffer = await readVaultFileBuffer(doc.fileUrl);
+      const safeName = sanitizeContentDispositionName(doc.fileName);
+      res.setHeader("Content-Type", doc.mimeType || "application/octet-stream");
+      res.setHeader("Content-Disposition", `inline; filename="${safeName}"`);
+      res.setHeader("Content-Length", String(buffer.length));
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.send(buffer);
+    } catch (err: any) {
+      console.error("[StudentPortal] Document download failed:", err);
+      return res.status(500).json({
+        success: false,
+        error: { code: "DOWNLOAD_FAILED", message: err?.message || "Failed to read document" },
+      });
+    }
+  }
+);
+
+// DELETE /api/vault/student/me/documents/:docId - Remove student-uploaded document
+studentVaultRouter.delete(
+  "/student/me/documents/:docId",
+  async (req: Request, res: Response) => {
+    try {
+      const profile = await resolveAuthenticatedStudent(req, res);
+      if (!profile) return;
+
+      const docId = String(req.params.docId || "").trim();
       const doc = await vaultStore.findDocument(docId);
       if (!doc || doc.profileId !== profile.id) {
         return res.status(404).json({
@@ -1267,7 +1447,7 @@ studentVaultRouter.delete(
           success: false,
           error: {
             code: "FORBIDDEN",
-            message: "Counselor-uploaded documents can only be removed by a counselor.",
+            message: "Counselor-uploaded documents can only be removed by your counselor.",
           },
         });
       }
@@ -1278,7 +1458,7 @@ studentVaultRouter.delete(
         success: true,
         data: {
           deletedId: docId,
-          documents: refreshed ? refreshed.documents.map(serializeStudentDocItem) : undefined,
+          student: refreshed ? buildStudentPortalPayload(refreshed) : buildStudentPortalPayload(profile),
         },
       });
     } catch (err: any) {
@@ -1289,6 +1469,17 @@ studentVaultRouter.delete(
     }
   }
 );
+
+// Legacy unauthenticated lookup retired in favor of PIN-protected /student/login
+studentVaultRouter.post("/student/lookup", (_req: Request, res: Response) => {
+  return res.status(410).json({
+    success: false,
+    error: {
+      code: "PIN_REQUIRED",
+      message: "Please refresh the page and sign in using your Student ID or Email and counselor-issued 6-digit PIN.",
+    },
+  });
+});
 
 // ==========================================
 // 4. EXTENSION RELEASES ADMIN ROUTER

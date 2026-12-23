@@ -58,6 +58,13 @@ export interface CaseTimelineEntry {
   text: string;
   createdAt: string;
   author?: string;
+  studentVisible?: boolean;
+}
+
+export interface PortalAccessMeta {
+  hasPin: boolean;
+  pinUpdatedAt?: string | null;
+  locked: boolean;
 }
 
 export interface FollowUpReminder {
@@ -89,6 +96,9 @@ export interface VaultWorkspaceMeta {
   visaMilestones: VisaMilestones;
   timeline: CaseTimelineEntry[];
   followUp: FollowUpReminder | null;
+  portalPinHash?: string | null;
+  portalPinUpdatedAt?: string | null;
+  portalLocked?: boolean;
 }
 
 export function normalizeApplicationStatus(raw?: string | null): ApplicationStatus {
@@ -173,6 +183,7 @@ export function normalizeTimelineEntry(entry: any): CaseTimelineEntry | null {
         ? entry.createdAt.trim()
         : new Date().toISOString(),
     author: typeof entry.author === "string" ? entry.author.trim().slice(0, 120) : undefined,
+    studentVisible: entry.studentVisible === false ? false : true,
   };
 }
 
@@ -331,6 +342,10 @@ export interface VaultProfileRecord {
   timeline?: CaseTimelineEntry[];
   followUp?: FollowUpReminder | null;
   readiness?: VaultReadinessSummary;
+  portalAccess?: PortalAccessMeta;
+  portalPinHash?: string | null;
+  portalPinUpdatedAt?: string | null;
+  portalLocked?: boolean;
   status: "draft" | "verified";
   updatedAt: string;
   documents: VaultDocRecord[];
@@ -569,6 +584,15 @@ export function extractWorkspaceMeta(rawExtractedJson: any): VaultWorkspaceMeta 
     visaMilestones: normalizeVisaMilestones(meta.visaMilestones),
     timeline,
     followUp: normalizeFollowUp(meta.followUp),
+    portalPinHash:
+      typeof meta.portalPinHash === "string" && meta.portalPinHash.trim()
+        ? meta.portalPinHash.trim()
+        : null,
+    portalPinUpdatedAt:
+      typeof meta.portalPinUpdatedAt === "string" && meta.portalPinUpdatedAt.trim()
+        ? meta.portalPinUpdatedAt.trim()
+        : null,
+    portalLocked: Boolean(meta.portalLocked),
   };
 }
 
@@ -587,6 +611,9 @@ export function attachWorkspaceMetaToJson(
         .filter((t): t is CaseTimelineEntry => Boolean(t))
         .slice(0, 200),
       followUp: normalizeFollowUp(meta.followUp),
+      portalPinHash: meta.portalPinHash || null,
+      portalPinUpdatedAt: meta.portalPinUpdatedAt || null,
+      portalLocked: Boolean(meta.portalLocked),
     },
   };
 }
@@ -665,11 +692,290 @@ export function sanitizeDocForClient(doc: VaultDocRecord): VaultDocRecord {
 }
 
 export function sanitizeProfileForClient(profile: VaultProfileRecord): VaultProfileRecord {
+  const {
+    portalPinHash: _hiddenPinHash,
+    portalPinUpdatedAt: rawPinUpdatedAt,
+    portalLocked: rawPortalLocked,
+    ...rest
+  } = profile;
+  const portalAccess: PortalAccessMeta = profile.portalAccess || {
+    hasPin: Boolean(_hiddenPinHash),
+    pinUpdatedAt: rawPinUpdatedAt || null,
+    locked: Boolean(rawPortalLocked),
+  };
   return {
-    ...profile,
+    ...rest,
+    portalAccess,
     documents: Array.isArray(profile.documents)
       ? profile.documents.map(sanitizeDocForClient)
       : [],
+  };
+}
+
+// ==========================================
+// STUDENT PORTAL ACCESS PIN & SESSION TOKENS
+// ==========================================
+const EPHEMERAL_STUDENT_SECRET = crypto.randomBytes(32).toString("hex");
+
+function getStudentPortalSigningSecret(): string {
+  return process.env.JWT_SECRET?.trim() || EPHEMERAL_STUDENT_SECRET;
+}
+
+export function generateStudentPortalPin(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+export function hashStudentPortalPin(pin: string): string {
+  const clean = String(pin || "").trim();
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(clean, salt, 32).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyStudentPortalPin(pin: string, storedHash?: string | null): boolean {
+  if (!storedHash || !storedHash.includes(":")) return false;
+  const clean = String(pin || "").trim();
+  if (!clean || clean.length < 4 || clean.length > 32) return false;
+  const [salt, keyHex] = storedHash.split(":");
+  if (!salt || !keyHex) return false;
+  try {
+    const derived = crypto.scryptSync(clean, salt, 32);
+    const expected = Buffer.from(keyHex, "hex");
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export interface StudentPortalTokenPayload {
+  profileId: string;
+  studentId: string;
+  pinUpdatedAt: string;
+}
+
+export function signStudentPortalToken(payload: StudentPortalTokenPayload): string {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(
+    JSON.stringify({
+      scope: "student_portal",
+      profileId: payload.profileId,
+      studentId: payload.studentId,
+      pinUpdatedAt: payload.pinUpdatedAt,
+      exp: Math.floor(Date.now() / 1000) + 24 * 60 * 60, // 24 hours
+    })
+  ).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getStudentPortalSigningSecret())
+    .update(`${header}.${body}`)
+    .digest("base64url");
+  return `${header}.${body}.${sig}`;
+}
+
+export function verifyStudentPortalToken(token: string): StudentPortalTokenPayload | null {
+  try {
+    const parts = String(token || "").split(".");
+    if (parts.length !== 3) return null;
+    const [header, body, sig] = parts;
+    const expected = crypto
+      .createHmac("sha256", getStudentPortalSigningSecret())
+      .update(`${header}.${body}`)
+      .digest("base64url");
+    const a = Buffer.from(sig, "utf-8");
+    const b = Buffer.from(expected, "utf-8");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const decoded = JSON.parse(Buffer.from(body, "base64url").toString("utf-8"));
+    if (decoded.scope !== "student_portal") return null;
+    if (!decoded.exp || decoded.exp < Math.floor(Date.now() / 1000)) return null;
+    if (!decoded.profileId || !decoded.studentId || !decoded.pinUpdatedAt) return null;
+    return {
+      profileId: String(decoded.profileId),
+      studentId: String(decoded.studentId),
+      pinUpdatedAt: String(decoded.pinUpdatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface StudentPortalApplicationItem {
+  id: string;
+  university: string;
+  program: string;
+  country: string;
+  intake: string;
+  portalType: string;
+  forwardedDate: string;
+  deadline: string;
+  appliedAt: string;
+  status: ApplicationStatus;
+}
+
+export interface StudentPortalTimelineItem {
+  id: string;
+  tag: CaseTimelineTag;
+  text: string;
+  createdAt: string;
+  author: string;
+}
+
+export interface StudentPortalProfileReview {
+  fullName: string;
+  surname: string;
+  givenNames: string;
+  dob: string;
+  placeOfBirth: string;
+  gender: string;
+  nationality: string;
+  passportNumber: string;
+  passportExpiry: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  postalCode: string;
+  country: string;
+  targetDegree: string;
+  bachelorDegree: string;
+  bachelorUniversity: string;
+  bachelorDates: string;
+  cgpa: string;
+  graduationYear: string;
+  mastersDegree: string;
+  mastersUniversity: string;
+  highSchool: string;
+  matricSsc: string;
+  ieltsOverall: string;
+  ieltsBands: string;
+  otherTestScores: string;
+}
+
+export interface StudentPortalDashboardPayload {
+  id: string;
+  studentId: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  status: "draft" | "verified";
+  updatedAt: string;
+  readiness: VaultReadinessSummary;
+  naDocTypes: VaultDocType[];
+  visaMilestones: VisaMilestones;
+  followUp: FollowUpReminder | null;
+  applications: StudentPortalApplicationItem[];
+  timeline: StudentPortalTimelineItem[];
+  documents: Array<{
+    id: string;
+    docType: string;
+    fileName: string;
+    mimeType: string;
+    fileSizeBytes: number;
+    uploadedBy: string;
+    uploadedAt: string;
+  }>;
+  profile: StudentPortalProfileReview;
+}
+
+export function buildStudentPortalPayload(
+  profile: VaultProfileRecord
+): StudentPortalDashboardPayload {
+  const safeDocs = (profile.documents || []).map((d) => {
+    const clean = sanitizeDocForClient(d);
+    return {
+      id: clean.id,
+      docType: clean.docType,
+      fileName: clean.fileName,
+      mimeType: clean.mimeType,
+      fileSizeBytes: clean.fileSizeBytes || 0,
+      uploadedBy: clean.uploadedBy,
+      uploadedAt: clean.uploadedAt,
+    };
+  });
+
+  const naDocTypes = Array.isArray(profile.naDocTypes) ? profile.naDocTypes : [];
+  const readiness = profile.readiness || computeCoreReadiness(safeDocs, naDocTypes);
+
+  const applications: StudentPortalApplicationItem[] = (profile.applicationLogs || []).map((a) => ({
+    id: a.id,
+    university: a.university,
+    program: a.program || "",
+    country: a.country || "",
+    intake: a.intake || "",
+    portalType: a.portalType || "",
+    forwardedDate: a.forwardedDate || a.appliedAt.slice(0, 10),
+    deadline: a.deadline || "",
+    appliedAt: a.appliedAt,
+    status: normalizeApplicationStatus(a.status),
+  }));
+
+  // Strictly filter out internal-only counselor notes and mask staff emails
+  const timeline: StudentPortalTimelineItem[] = (profile.timeline || [])
+    .filter((t) => t.studentVisible !== false)
+    .map((t) => {
+      const rawAuthor = (t.author || "").trim();
+      const safeAuthor =
+        !rawAuthor || rawAuthor.includes("@") || rawAuthor.toLowerCase() === "counselor"
+          ? "Uni Help Counselor"
+          : rawAuthor;
+      return {
+        id: t.id,
+        tag: normalizeTimelineTag(t.tag),
+        text: t.text,
+        createdAt: t.createdAt,
+        author: safeAuthor,
+      };
+    });
+
+  const ej = normalizeExtractedJson(profile.extractedJson, {
+    fullName: profile.fullName,
+    email: profile.email,
+    phone: profile.phone,
+  });
+
+  return {
+    id: profile.id,
+    studentId: profile.studentId,
+    fullName: profile.fullName,
+    email: profile.email || ej.email || "",
+    phone: profile.phone || ej.phone || "",
+    status: profile.status === "verified" ? "verified" : "draft",
+    updatedAt: profile.updatedAt,
+    readiness,
+    naDocTypes,
+    visaMilestones: normalizeVisaMilestones(profile.visaMilestones),
+    followUp: normalizeFollowUp(profile.followUp),
+    applications,
+    timeline,
+    documents: safeDocs,
+    profile: {
+      fullName: ej.fullName || profile.fullName,
+      surname: ej.surname,
+      givenNames: ej.givenNames,
+      dob: ej.dob,
+      placeOfBirth: ej.placeOfBirth,
+      gender: ej.gender,
+      nationality: ej.nationality,
+      passportNumber: ej.passportNumber,
+      passportExpiry: ej.passportExpiry,
+      email: ej.email || profile.email || "",
+      phone: ej.phone || profile.phone || "",
+      address: ej.address,
+      city: ej.city,
+      postalCode: ej.postalCode,
+      country: ej.country,
+      targetDegree: ej.targetDegree,
+      bachelorDegree: ej.bachelorDegree,
+      bachelorUniversity: ej.bachelorUniversity,
+      bachelorDates: ej.bachelorDates,
+      cgpa: ej.cgpa,
+      graduationYear: ej.graduationYear,
+      mastersDegree: ej.mastersDegree,
+      mastersUniversity: ej.mastersUniversity,
+      highSchool: ej.highSchool,
+      matricSsc: ej.matricSsc,
+      ieltsOverall: ej.ieltsOverall,
+      ieltsBands: ej.ieltsBands,
+      otherTestScores: ej.otherTestScores,
+    },
   };
 }
 

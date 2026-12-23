@@ -20,6 +20,8 @@ import {
   UserCheck,
   X,
   Lock,
+  Unlock,
+  EyeOff,
   ExternalLink,
   Check,
   Minus,
@@ -722,10 +724,16 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   // Case Timeline & Follow-Up state
   const [noteText, setNoteText] = useState("");
   const [noteTag, setNoteTag] = useState<CaseTimelineTag>("General");
+  const [noteStudentVisible, setNoteStudentVisible] = useState<boolean>(true);
   const [savingNote, setSavingNote] = useState(false);
   const [followUpText, setFollowUpText] = useState("");
   const [followUpScheduled, setFollowUpScheduled] = useState("");
   const [savingFollowUp, setSavingFollowUp] = useState(false);
+
+  // Student Portal Access PIN Modal state
+  const [showPortalPinModal, setShowPortalPinModal] = useState(false);
+  const [generatedPortalPin, setGeneratedPortalPin] = useState<string | null>(null);
+  const [updatingPortalPin, setUpdatingPortalPin] = useState(false);
 
   // Quick Message / Email Composer modal
   const [composer, setComposer] = useState<ComposerState | null>(null);
@@ -763,6 +771,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         readiness: profile.readiness,
         naDocTypes: profile.naDocTypes,
         applicationCount: (profile.applicationLogs || []).length,
+        portalAccess: profile.portalAccess,
         updatedAt: profile.updatedAt,
       };
       const exists = prev.some((p) => p.id === profile.id || p.studentId === profile.studentId);
@@ -1676,15 +1685,89 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       const updated = await vaultApi.addTimelineNote(activeProfile.studentId, {
         tag: noteTag,
         text: noteText.trim(),
+        studentVisible: noteStudentVisible,
       });
       syncProfileState(updated);
       setNoteText("");
-      pushToast("Counselor note logged to timeline.", "success");
+      pushToast(
+        noteStudentVisible
+          ? "Update logged & visible in Student Portal."
+          : "Internal counselor note logged (hidden from student).",
+        "success"
+      );
     } catch (err: any) {
       pushToast(err?.message || "Failed to add counselor note.", "error");
     } finally {
       setSavingNote(false);
     }
+  };
+
+  // Student Portal PIN Management handlers
+  const openPortalPinModal = () => {
+    setGeneratedPortalPin(null);
+    setShowPortalPinModal(true);
+  };
+
+  const handleGeneratePortalPin = async () => {
+    if (!activeProfile || updatingPortalPin) return;
+    setUpdatingPortalPin(true);
+    try {
+      const res = await vaultApi.manageStudentPortalPin(activeProfile.studentId, "generate");
+      syncProfileState(res.profile);
+      setGeneratedPortalPin(res.pin || null);
+      pushToast("New 6-digit Student Portal PIN generated.", "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Could not generate Student Portal PIN.", "error");
+    } finally {
+      setUpdatingPortalPin(false);
+    }
+  };
+
+  const handleTogglePortalLock = async () => {
+    if (!activeProfile || updatingPortalPin) return;
+    const isLocked = Boolean(activeProfile.portalAccess?.locked);
+    setUpdatingPortalPin(true);
+    try {
+      const res = await vaultApi.manageStudentPortalPin(
+        activeProfile.studentId,
+        isLocked ? "unlock" : "lock"
+      );
+      syncProfileState(res.profile);
+      pushToast(
+        isLocked
+          ? "Student Portal access re-enabled."
+          : "Student Portal access paused for this student.",
+        "info"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Could not update portal lock status.", "error");
+    } finally {
+      setUpdatingPortalPin(false);
+    }
+  };
+
+  const buildPortalInviteMessage = (pin?: string | null) => {
+    if (!activeProfile) return "";
+    const portalLink = getStudentUploadPortalUrl();
+    const loginId = activeProfile.email || activeProfile.studentId;
+    return [
+      `Assalam-o-Alaikum ${activeProfile.fullName},`,
+      ``,
+      `Your Uni Help Consultants Student Portal is ready! You can track your university applications, check case timeline updates, verify your profile, and upload missing documents here:`,
+      portalLink,
+      ``,
+      `Login Details:`,
+      `• Student ID: ${activeProfile.studentId}`,
+      activeProfile.email ? `• Email: ${activeProfile.email}` : null,
+      pin ? `• 6-Digit Access PIN: ${pin}` : `• Use your 6-digit Access PIN shared by your counselor`,
+      ``,
+      `(Sign in using ${loginId} and your PIN.)`,
+      ``,
+      `Best regards,`,
+      `Uni Help Consultants`,
+    ]
+      .filter((line) => line !== null)
+      .join("\n");
   };
 
   const handleSaveFollowUp = async (override?: { text: string; scheduledAt: string }) => {
@@ -2433,16 +2516,36 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     </button>
                   </nav>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyToClipboard(getStudentUploadPortalUrl(), "Student Upload Portal URL")
-                    }
-                    className="text-xs font-semibold text-[#1E3A8A] hover:text-[#1D4ED8] inline-flex items-center gap-1 py-2 whitespace-nowrap"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Student Upload Portal
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0 py-1.5">
+                    <button
+                      type="button"
+                      onClick={openPortalPinModal}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition whitespace-nowrap cursor-pointer ${
+                        activeProfile.portalAccess?.locked
+                          ? "bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100"
+                          : activeProfile.portalAccess?.hasPin
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
+                          : "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100"
+                      }`}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      {activeProfile.portalAccess?.locked
+                        ? "Portal Paused"
+                        : activeProfile.portalAccess?.hasPin
+                        ? "Student PIN Active"
+                        : "Issue Portal PIN"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyToClipboard(getStudentUploadPortalUrl(), "Student Portal URL")
+                      }
+                      className="text-xs font-semibold text-[#1E3A8A] hover:text-[#1D4ED8] inline-flex items-center gap-1 py-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Student Portal Link
+                    </button>
+                  </div>
                 </div>
 
                 {/* Tab Content Panels */}
@@ -3958,23 +4061,51 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                             className="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-xs outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 resize-none"
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[11px] font-medium text-slate-500">Tag:</span>
-                              <select
-                                value={noteTag}
-                                onChange={(e) => setNoteTag(e.target.value as CaseTimelineTag)}
-                                className="text-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700"
-                              >
-                                {CASE_TIMELINE_TAGS.map((t) => (
-                                  <option key={t} value={t}>
-                                    {t === "General"
-                                      ? "Counselor Note"
-                                      : t === "Visa"
-                                      ? "Visa / APS"
-                                      : t}
-                                  </option>
-                                ))}
-                              </select>
+                            <div className="flex flex-wrap items-center gap-3">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[11px] font-medium text-slate-500">Tag:</span>
+                                <select
+                                  value={noteTag}
+                                  onChange={(e) => setNoteTag(e.target.value as CaseTimelineTag)}
+                                  className="text-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700"
+                                >
+                                  {CASE_TIMELINE_TAGS.map((t) => (
+                                    <option key={t} value={t}>
+                                      {t === "General"
+                                        ? "Counselor Note"
+                                        : t === "Visa"
+                                        ? "Visa / APS"
+                                        : t}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setNoteStudentVisible(true)}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold transition cursor-pointer ${
+                                    noteStudentVisible
+                                      ? "bg-[#1E3A8A] text-white"
+                                      : "text-slate-600 hover:text-slate-900"
+                                  }`}
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  Visible to Student
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setNoteStudentVisible(false)}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold transition cursor-pointer ${
+                                    !noteStudentVisible
+                                      ? "bg-slate-800 text-white"
+                                      : "text-slate-600 hover:text-slate-900"
+                                  }`}
+                                >
+                                  <EyeOff className="w-3 h-3" />
+                                  Internal Only
+                                </button>
+                              </div>
                             </div>
                             <button
                               type="submit"
@@ -4007,17 +4138,29 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                               >
                                 <span className="w-2.5 h-2.5 rounded-full bg-[#1E3A8A] border-2 border-white ring-2 ring-blue-100 absolute -left-[22px] top-4" />
                                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                                  <span
-                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                                      TIMELINE_TAG_STYLES[entry.tag] || TIMELINE_TAG_STYLES.General
-                                    }`}
-                                  >
-                                    {entry.tag === "General"
-                                      ? "Counselor Note"
-                                      : entry.tag === "Visa"
-                                      ? "Visa / APS"
-                                      : entry.tag}
-                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                        TIMELINE_TAG_STYLES[entry.tag] || TIMELINE_TAG_STYLES.General
+                                      }`}
+                                    >
+                                      {entry.tag === "General"
+                                        ? "Counselor Note"
+                                        : entry.tag === "Visa"
+                                        ? "Visa / APS"
+                                        : entry.tag}
+                                    </span>
+                                    {entry.studentVisible === false ? (
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                                        <EyeOff className="w-3 h-3" />
+                                        Internal only
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] text-emerald-700 font-medium">
+                                        Student visible
+                                      </span>
+                                    )}
+                                  </div>
                                   <span className="text-[11px] text-slate-400 tabular-nums">
                                     {formatDateTime(entry.createdAt)}
                                     {entry.author ? ` · ${entry.author}` : ""}
@@ -4610,6 +4753,199 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
             );
           }}
         />
+      )}
+
+      {/* ==================== MODAL: STUDENT PORTAL ACCESS & PIN ==================== */}
+      {showPortalPinModal && activeProfile && (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden">
+            <div className="px-5 py-4 bg-[#172554] text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-lg bg-[#FACC15] text-[#172554] flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold">Student Portal Access &amp; PIN</h3>
+                  <p className="text-[11px] text-blue-200 truncate">
+                    {activeProfile.fullName} · {activeProfile.studentId}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPortalPinModal(false);
+                  setGeneratedPortalPin(null);
+                }}
+                className="p-1 text-blue-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Current Portal Status Summary */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 flex items-center justify-between gap-3">
+                <div className="space-y-0.5 text-xs">
+                  <p className="font-semibold text-slate-900">
+                    {activeProfile.portalAccess?.locked
+                      ? "Portal Access Paused"
+                      : activeProfile.portalAccess?.hasPin
+                      ? "Access PIN Active"
+                      : "No Portal PIN Issued Yet"}
+                  </p>
+                  <p className="text-slate-500 tabular-nums">
+                    {activeProfile.portalAccess?.pinUpdatedAt
+                      ? `Last updated ${formatDateTime(activeProfile.portalAccess.pinUpdatedAt)}`
+                      : "Generate a 6-digit PIN so this student can sign in to view their dashboard."}
+                  </p>
+                </div>
+                {activeProfile.portalAccess?.hasPin && (
+                  <button
+                    type="button"
+                    disabled={updatingPortalPin}
+                    onClick={handleTogglePortalLock}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition shrink-0 cursor-pointer disabled:opacity-50 ${
+                      activeProfile.portalAccess?.locked
+                        ? "bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white"
+                        : "bg-white hover:bg-rose-50 border-slate-200 hover:border-rose-200 text-slate-700 hover:text-rose-700"
+                    }`}
+                  >
+                    {activeProfile.portalAccess?.locked ? (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" />
+                        Unlock Portal
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        Pause Access
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {/* Login Identifiers */}
+              <div className="rounded-xl border border-slate-200 p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">Portal URL</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyToClipboard(getStudentUploadPortalUrl(), "Student Portal URL")
+                    }
+                    className="font-mono text-[#1E3A8A] hover:underline truncate max-w-[280px] cursor-pointer"
+                  >
+                    {getStudentUploadPortalUrl()}
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                  <span className="text-slate-500">Student Sign-In ID</span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    {activeProfile.studentId}
+                  </span>
+                </div>
+                {activeProfile.email && (
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                    <span className="text-slate-500">Registered Email</span>
+                    <span className="font-mono text-slate-800">{activeProfile.email}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Newly Generated PIN One-Time Reveal */}
+              {generatedPortalPin && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-emerald-900">
+                        New 6-Digit Access PIN Ready
+                      </p>
+                      <p className="text-[11px] text-emerald-700">
+                        Shown once for security. Copy or send to the student now — resetting creates a new PIN anytime.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between bg-white border border-emerald-200 rounded-xl px-4 py-3">
+                    <span className="font-mono text-2xl font-bold tracking-[0.3em] text-[#172554] tabular-nums">
+                      {generatedPortalPin}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(generatedPortalPin, "6-digit Portal PIN")}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy PIN
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        copyToClipboard(
+                          buildPortalInviteMessage(generatedPortalPin),
+                          "WhatsApp portal invite"
+                        )
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-emerald-100/70 border border-emerald-300 text-emerald-950 text-xs font-semibold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy WhatsApp Message
+                    </button>
+                    <a
+                      href={(() => {
+                        const cleanPhone = String(
+                          activeProfile.phone || formState.phone || ""
+                        ).replace(/[^\d]/g, "");
+                        const msg = buildPortalInviteMessage(generatedPortalPin);
+                        return cleanPhone
+                          ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`
+                          : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                      })()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Send on WhatsApp
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {/* Primary Generate / Reset Action */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={updatingPortalPin}
+                  onClick={handleGeneratePortalPin}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                >
+                  {updatingPortalPin ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="w-3.5 h-3.5 text-[#FACC15]" />
+                  )}
+                  {activeProfile.portalAccess?.hasPin
+                    ? "Generate / Reset 6-Digit PIN"
+                    : "Generate 6-Digit Access PIN"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPortalPinModal(false);
+                    setGeneratedPortalPin(null);
+                  }}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ==================== TOAST CONTAINER ==================== */}
