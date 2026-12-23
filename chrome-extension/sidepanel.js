@@ -945,7 +945,11 @@
       for (const doc of vaultDocs) {
         const opt = document.createElement("option");
         opt.value = doc.id;
-        opt.textContent = `[${doc.docType}] ${doc.fileName} (${formatMB(doc.fileSizeBytes)})`;
+        const sizeLabel =
+          doc.fileSizeBytes && doc.fileSizeBytes > 0
+            ? formatMB(doc.fileSizeBytes)
+            : "Needs re-upload in Vault";
+        opt.textContent = `[${doc.docType}] ${doc.fileName} (${sizeLabel})`;
         sel.appendChild(opt);
       }
 

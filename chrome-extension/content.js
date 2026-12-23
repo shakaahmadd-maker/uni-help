@@ -688,7 +688,7 @@
     }
 
     const DROPZONE_BOILERPLATE_RE =
-      /^(drag\s+and\s+drop.*|click\s+to\s+upload.*|drop\s+files?.*|choose\s+files?.*|browse.*|select\s+files?.*|allowed\s+format.*|maximum\s+\d+.*|cloud_upload|highlight_off|check_circle|error_outline|upload_file|attach_file|file_upload|delete|remove)$/i;
+      /^(drag\s+and\s+drop.*|click\s+to\s+upload.*|drop\s+files?.*|choose\s+files?.*|browse.*|select\s+files?.*|allowed\s+format.*|maximum\s+\d+.*|cloud_upload|highlight_off|check_circle|error_outline|upload_file|attach_file|file_upload|delete|remove|en\s+cours|in\s+progress|draft|pending|mandatory|optional|submitted|missing|sent)$/i;
 
     function extractFileCardContext(slotEl, allSlots) {
       let bestCard = slotEl.parentElement || slotEl;
@@ -697,15 +697,15 @@
         const containedSlots = allSlots.filter((other) => cur.contains(other));
         if (containedSlots.length > 1) break;
         bestCard = cur;
-        // Stop once we have a card with meaningful heading text beyond dropzone boilerplate
         const txt = (cur.innerText || cur.textContent || "").trim();
         const meaningfulLines = txt
           .split(/\n+/)
           .map((l) => l.replace(/\s+/g, " ").trim())
           .filter((l) => l.length >= 2 && !DROPZONE_BOILERPLATE_RE.test(l));
         if (meaningfulLines.length >= 1 && txt.length >= 18) {
-          // Allow one more parent step if this level only has helper text and no heading
-          const hasHeading = cur.querySelector("h1, h2, h3, h4, h5, label, strong, .title, [class*='title' i], [class*='label' i]");
+          const hasHeading = cur.querySelector(
+            "h1, h2, h3, h4, h5, label, strong, .title, [class*='title' i], [class*='label' i]"
+          );
           if (hasHeading) break;
         }
         cur = cur.parentElement;
@@ -718,14 +718,19 @@
         .filter((l) => l.length >= 2 && !DROPZONE_BOILERPLATE_RE.test(l));
 
       let label = getLabelText(slotEl);
-      if (!label || DROPZONE_BOILERPLATE_RE.test(label)) {
-        const headingEl = bestCard.querySelector(
-          "h2, h3, h4, h5, label, strong, .title, [class*='doc-title' i], [class*='document-title' i], [class*='field-label' i], [class*='label' i]"
+      if (!label || DROPZONE_BOILERPLATE_RE.test(label) || label.length < 2) {
+        const headingCandidates = bestCard.querySelectorAll(
+          "h2, h3, h4, h5, strong, .title, [class*='doc-title' i], [class*='document-title' i], [class*='field-label' i], label, [class*='label' i]"
         );
-        const hTxt = headingEl ? (headingEl.textContent || "").replace(/\s+/g, " ").trim() : "";
-        if (hTxt && !DROPZONE_BOILERPLATE_RE.test(hTxt) && hTxt.length <= 160) {
-          label = hTxt;
-        } else if (lines.length > 0) {
+        label = "";
+        for (const hEl of headingCandidates) {
+          const hTxt = (hEl.textContent || "").replace(/\s+/g, " ").trim();
+          if (hTxt && hTxt.length >= 2 && hTxt.length <= 160 && !DROPZONE_BOILERPLATE_RE.test(hTxt)) {
+            label = hTxt;
+            break;
+          }
+        }
+        if (!label && lines.length > 0) {
           label = lines[0].slice(0, 160);
         }
       }
@@ -739,12 +744,26 @@
 
     const fileEls = querySelectorAllDeep('input[type="file"]').filter((el) => !el.disabled);
 
-    // Also detect custom drag-and-drop upload zones that do NOT contain an <input type="file">
+    // Also detect custom drag-and-drop upload zones that do NOT wrap or sit beside an already-detected <input type="file">
     const dropzoneCandidates = querySelectorAllDeep(
       '[class*="dropzone" i], [class*="drop-zone" i], [class*="file-drop" i], [class*="upload-area" i], [class*="upload-box" i], [data-dropzone], ngx-dropzone, mat-file-upload'
     ).filter((dz) => {
       if (!isElementVisible(dz)) return false;
       if (dz.querySelector && dz.querySelector('input[type="file"]')) return false;
+      // Skip if this dropzone shares a direct parent/grandparent with a native <input type="file">
+      const p1 = dz.parentElement;
+      const p2 = p1 && p1.parentElement;
+      if (
+        fileEls.some(
+          (fi) =>
+            dz.contains(fi) ||
+            fi.contains(dz) ||
+            (p1 && p1.contains(fi)) ||
+            (p2 && p2.contains(fi) && fileEls.filter((x) => p2.contains(x)).length === 1)
+        )
+      ) {
+        return false;
+      }
       return true;
     });
 
