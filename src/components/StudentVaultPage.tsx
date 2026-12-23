@@ -3060,6 +3060,51 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                         </div>
                       </div>
 
+                      {(() => {
+                        const brokenLegacyDocs = (activeProfile.documents || []).filter(
+                          (d) => !d.fileSizeBytes || d.fileSizeBytes <= 0
+                        );
+                        if (brokenLegacyDocs.length === 0) return null;
+                        return (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                              <div className="text-xs text-amber-900">
+                                <span className="font-bold">
+                                  {brokenLegacyDocs.length} older document
+                                  {brokenLegacyDocs.length === 1 ? " is" : "s are"} missing file data (0 KB) on the server.
+                                </span>{" "}
+                                Re-upload them once below using <span className="font-semibold">Add / Replace</span> (or drag &amp; drop) — all new uploads are now saved permanently in PostgreSQL and work automatically with the Chrome Extension.
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  for (const bd of brokenLegacyDocs) {
+                                    await vaultApi.deleteCounselorDocument(
+                                      activeProfile.studentId,
+                                      bd.id
+                                    );
+                                  }
+                                  const refreshed = await vaultApi.getProfile(activeProfile.studentId);
+                                  syncProfileState(refreshed);
+                                  pushToast(
+                                    `Removed ${brokenLegacyDocs.length} empty 0 KB placeholder(s). Now upload the fresh files.`,
+                                    "success"
+                                  );
+                                } catch (err: any) {
+                                  pushToast(err?.message || "Could not remove 0 KB entries.", "error");
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-[11px] font-semibold transition shrink-0"
+                            >
+                              Clear {brokenLegacyDocs.length} Empty (0 KB) Entries
+                            </button>
+                          </div>
+                        );
+                      })()}
+
                       {/* 2-Column 10-Slot Core Checklist Grid */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         {CORE_APPLICATION_DOC_TYPES.map((slot) => {

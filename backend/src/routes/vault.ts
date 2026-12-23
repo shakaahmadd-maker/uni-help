@@ -431,6 +431,7 @@ adminVaultRouter.post("/:id/documents", async (req: Request, res: Response) => {
     }
 
     const uploadedDocs = [];
+    const replacedDocTypes = new Set<string>();
     for (const file of parsed.data.files) {
       const { buffer, detectedMime } = decodeBase64Payload(file.base64Data);
       const mimeType = (file.mimeType || detectedMime || "application/octet-stream").toLowerCase();
@@ -439,16 +440,27 @@ adminVaultRouter.post("/:id/documents", async (req: Request, res: Response) => {
         mimeType,
         buffer,
       });
+      const normalizedType = normalizeDocType(file.docType);
+      replacedDocTypes.add(normalizedType);
 
       const doc = await vaultStore.addDocument({
         profileId: profile.id,
-        docType: normalizeDocType(file.docType),
+        docType: normalizedType,
         fileName: safeFileName,
         mimeType,
         fileUrl,
         uploadedBy: "counselor",
       });
       uploadedDocs.push(doc);
+    }
+
+    // Automatically remove broken 0-byte legacy records (from pre-DB ephemeral disk) for re-uploaded slots
+    if (profile.documents && profile.documents.length > 0 && replacedDocTypes.size > 0) {
+      for (const oldDoc of profile.documents) {
+        if ((oldDoc.fileSizeBytes || 0) === 0 && replacedDocTypes.has(normalizeDocType(oldDoc.docType))) {
+          await vaultStore.deleteDocument(oldDoc.id).catch(() => {});
+        }
+      }
     }
 
     if (uploadedDocs.length > 0) {
