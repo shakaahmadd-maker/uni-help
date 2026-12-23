@@ -37,7 +37,7 @@ interface ExtensionSettingsPageProps {
 }
 
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
-const BUILTIN_EXTENSION_VERSION = "2.0.0";
+const BUILTIN_EXTENSION_VERSION = "2.0.3";
 
 function getActiveApiBaseUrl(): string {
   const configured = getApiBase();

@@ -2163,7 +2163,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                 </div>
                 <div>
                   <h4 className="text-xs font-bold text-slate-800">AutoFill Chrome Extension</h4>
-                  <p className="text-[11px] text-slate-500">v2.0 · Download & sync with portal</p>
+                  <p className="text-[11px] text-slate-500">v2.0.3 · Download & sync with portal</p>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
