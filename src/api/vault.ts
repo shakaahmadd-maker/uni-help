@@ -368,6 +368,24 @@ export const vaultApi = {
     });
   },
 
+  async bulkCreateProfiles(
+    students: Array<{
+      studentId: string;
+      fullName: string;
+      email?: string;
+      phone?: string;
+      extractedJson?: Partial<ExtractedStudentProfile>;
+    }>
+  ): Promise<{ importedCount: number; profiles: StudentVaultSummary[] }> {
+    return apiRequest<{ importedCount: number; profiles: StudentVaultSummary[] }>(
+      "/api/admin/vault/bulk",
+      {
+        method: "POST",
+        body: JSON.stringify({ students }),
+      }
+    );
+  },
+
   async getProfile(
     id: string,
     query?: { name?: string; email?: string; phone?: string }
@@ -498,6 +516,46 @@ export const vaultApi = {
     return apiRequest<StudentVaultProfileDetail>(
       `/api/admin/vault/${encodeURIComponent(studentId)}/applications/${encodeURIComponent(logId)}`,
       { method: "DELETE" }
+    );
+  },
+
+  async bulkAddApplicationLogs(
+    studentId: string,
+    applications: Array<{
+      university: string;
+      program?: string;
+      country?: string;
+      intake?: string;
+      portalType?: string;
+      portalUrl?: string;
+      deadline?: string;
+      notes?: string;
+      status?: ApplicationStatus;
+    }>
+  ): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(studentId)}/applications/bulk`,
+      {
+        method: "POST",
+        body: JSON.stringify({ applications }),
+      }
+    );
+  },
+
+  async batchUpdateApplicationLogs(
+    studentId: string,
+    payload: {
+      logIds: string[];
+      action: "status" | "delete";
+      status?: ApplicationStatus;
+    }
+  ): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(studentId)}/applications/bulk`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
     );
   },
 

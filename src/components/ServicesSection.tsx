@@ -1,8 +1,15 @@
 import React, { useState, useEffect } from "react";
 import { SERVICES_DATA } from "../data";
 import { Service } from "../types";
+import academicCounselingHeaderImg from "../assets/images/academic_counseling_header_1779795241888.png";
+import serviceUniversityAdmissionsImg from "../assets/images/service_university_admissions_1793878050723.jpg";
+import serviceVisaGuidanceImg from "../assets/images/service_visa_guidance_1793878052708.jpg";
+import serviceScholarshipAssistanceImg from "../assets/images/service_scholarship_assistance_1793878052494.jpg";
+import serviceCareerCounselingImg from "../assets/images/service_career_counseling_1793878053988.jpg";
+import serviceTestPrepImg from "../assets/images/service_test_prep_1793878054589.jpg";
+import servicePreDepartureImg from "../assets/images/service_pre_departure_1793878055021.jpg";
 
-const ACADEMIC_COUNSELING_HEADER_IMAGE = "https://images.unsplash.com/photo-1523240795612-9a054b0db644?q=80&w=800&auto=format&fit=crop";
+const ACADEMIC_COUNSELING_HEADER_IMAGE = academicCounselingHeaderImg;
 import {
   GraduationCap,
   FileCheck,
@@ -34,12 +41,12 @@ const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
 };
 
 export const SERVICE_IMAGES: Record<string, string> = {
-  "university-admissions": "/src/assets/images/service_university_admissions_1793878050723.jpg",
-  "visa-guidance": "/src/assets/images/service_visa_guidance_1793878052708.jpg",
-  "scholarship-assistance": "/src/assets/images/service_scholarship_assistance_1793878052494.jpg",
-  "career-counseling": "/src/assets/images/service_career_counseling_1793878053988.jpg",
-  "test-prep": "/src/assets/images/service_test_prep_1793878054589.jpg",
-  "pre-departure": "/src/assets/images/service_pre_departure_1793878055021.jpg"
+  "university-admissions": serviceUniversityAdmissionsImg,
+  "visa-guidance": serviceVisaGuidanceImg,
+  "scholarship-assistance": serviceScholarshipAssistanceImg,
+  "career-counseling": serviceCareerCounselingImg,
+  "test-prep": serviceTestPrepImg,
+  "pre-departure": servicePreDepartureImg
 };
 
 export const SERVICE_FALLBACK_IMAGES: Record<string, string> = {
@@ -752,9 +759,11 @@ export default function ServicesSection({
                     className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
                     loading="lazy"
                     decoding="async"
-                    referrerPolicy="no-referrer"
                     onError={(e) => {
-                      (e.target as HTMLImageElement).src = SERVICE_FALLBACK_IMAGES[service.id] || ACADEMIC_COUNSELING_HEADER_IMAGE;
+                      const img = e.currentTarget;
+                      if (img.dataset.fallbackApplied) return;
+                      img.dataset.fallbackApplied = "1";
+                      img.src = SERVICE_FALLBACK_IMAGES[service.id] || ACADEMIC_COUNSELING_HEADER_IMAGE;
                     }}
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-900/30 to-transparent" />

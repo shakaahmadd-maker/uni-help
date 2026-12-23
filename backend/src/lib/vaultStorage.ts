@@ -625,6 +625,132 @@ export const vaultStore = {
     });
   },
 
+  async addApplicationLogsBulk(
+    idOrStudentId: string,
+    entries: Array<
+      Partial<Omit<ApplicationLogEntry, "id" | "status">> & {
+        university: string;
+        status?: string;
+      }
+    >,
+    author?: string
+  ): Promise<VaultProfileRecord | null> {
+    const profile = await this.findProfile(idOrStudentId);
+    if (!profile) return null;
+    if (!entries || entries.length === 0) return profile;
+
+    const now = new Date().toISOString();
+    const newItems = entries
+      .filter((e) => e && String(e.university || "").trim().length > 0)
+      .slice(0, 100)
+      .map((entry) =>
+        normalizeApplicationLogEntry({
+          ...entry,
+          id: `app_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+          appliedAt: entry.appliedAt || now,
+          forwardedDate: entry.forwardedDate || now.slice(0, 10),
+          counselorName: entry.counselorName || author || "Counselor",
+          status: normalizeApplicationStatus(entry.status || "Forwarded"),
+        })
+      );
+
+    if (newItems.length === 0) return profile;
+
+    const timelineEntry: CaseTimelineEntry = {
+      id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      tag: "Application",
+      text: `Bulk imported ${newItems.length} application${newItems.length > 1 ? "s" : ""} via CSV (${newItems
+        .slice(0, 3)
+        .map((i) => i.university)
+        .join(", ")}${newItems.length > 3 ? ` +${newItems.length - 3} more` : ""}).`,
+      createdAt: now,
+      author: author || undefined,
+    };
+
+    const nextLogs = [...newItems, ...(profile.applicationLogs || [])].slice(0, 200);
+    const nextTimeline = [timelineEntry, ...(profile.timeline || [])].slice(0, 200);
+    return this.upsertProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: profile.extractedJson,
+      naDocTypes: profile.naDocTypes,
+      applicationLogs: nextLogs,
+      visaMilestones: profile.visaMilestones,
+      timeline: nextTimeline,
+      followUp: profile.followUp,
+      status: profile.status,
+    });
+  },
+
+  async batchUpdateApplicationLogs(
+    idOrStudentId: string,
+    params: {
+      logIds: string[];
+      action: "status" | "delete";
+      status?: ApplicationStatus | string;
+    },
+    author?: string
+  ): Promise<VaultProfileRecord | null> {
+    const profile = await this.findProfile(idOrStudentId);
+    if (!profile) return null;
+    const idSet = new Set(params.logIds || []);
+    if (idSet.size === 0) return profile;
+
+    const existingLogs = profile.applicationLogs || [];
+    const now = new Date().toISOString();
+    let nextLogs = existingLogs;
+    let timelineText = "";
+
+    if (params.action === "delete") {
+      const removedCount = existingLogs.filter((l) => idSet.has(l.id)).length;
+      nextLogs = existingLogs.filter((l) => !idSet.has(l.id));
+      if (removedCount > 0) {
+        timelineText = `Removed ${removedCount} application${removedCount > 1 ? "s" : ""} in bulk.`;
+      }
+    } else if (params.action === "status" && params.status) {
+      const nextStatus = normalizeApplicationStatus(params.status);
+      let changedCount = 0;
+      nextLogs = existingLogs.map((l) => {
+        if (!idSet.has(l.id)) return l;
+        changedCount++;
+        return normalizeApplicationLogEntry({ ...l, status: nextStatus });
+      });
+      if (changedCount > 0) {
+        timelineText = `Bulk updated ${changedCount} application${changedCount > 1 ? "s" : ""} → ${nextStatus}.`;
+      }
+    }
+
+    let nextTimeline = profile.timeline || [];
+    if (timelineText) {
+      nextTimeline = [
+        {
+          id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+          tag: "Application" as CaseTimelineTag,
+          text: timelineText,
+          createdAt: now,
+          author: author || undefined,
+        },
+        ...nextTimeline,
+      ].slice(0, 200);
+    }
+
+    return this.upsertProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: profile.extractedJson,
+      naDocTypes: profile.naDocTypes,
+      applicationLogs: nextLogs,
+      visaMilestones: profile.visaMilestones,
+      timeline: nextTimeline,
+      followUp: profile.followUp,
+      status: profile.status,
+    });
+  },
+
   async updateApplicationLog(
     idOrStudentId: string,
     logId: string,

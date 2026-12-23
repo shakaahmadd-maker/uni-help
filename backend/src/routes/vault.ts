@@ -189,6 +189,87 @@ adminVaultRouter.post("/", async (req: Request, res: Response) => {
   }
 });
 
+// POST /api/admin/vault/bulk - Bulk create/import student vault profiles from CSV
+adminVaultRouter.post("/bulk", async (req: Request, res: Response) => {
+  try {
+    const bulkSchema = z.object({
+      students: z
+        .array(
+          z.object({
+            studentId: z.string().min(1).max(120),
+            fullName: z.string().min(1).max(160),
+            email: z.string().max(160).optional().or(z.literal("")),
+            phone: z.string().max(40).optional().or(z.literal("")),
+            extractedJson: z.record(z.string(), z.any()).optional(),
+          })
+        )
+        .min(1)
+        .max(200),
+    });
+
+    const parsed = bulkSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Provide at least one valid student row to import.",
+          details: parsed.error.errors,
+        },
+      });
+    }
+
+    const imported = [];
+    for (const s of parsed.data.students) {
+      const existing = await vaultStore.findProfile(s.studentId);
+      const mergedExtracted = s.extractedJson
+        ? normalizeExtractedJson({
+            ...(existing?.extractedJson || {}),
+            ...s.extractedJson,
+            fullName: s.fullName,
+            email: s.email || existing?.email || "",
+            phone: s.phone || existing?.phone || "",
+          })
+        : existing?.extractedJson;
+
+      const saved = await vaultStore.upsertProfile({
+        studentId: s.studentId,
+        fullName: s.fullName,
+        email: s.email || null,
+        phone: s.phone || null,
+        extractedJson: mergedExtracted,
+      });
+      imported.push(saved);
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        importedCount: imported.length,
+        profiles: imported.map((p) => ({
+          id: p.id,
+          studentId: p.studentId,
+          fullName: p.fullName,
+          email: p.email,
+          phone: p.phone,
+          status: p.status,
+          docCount: p.documents?.length || 0,
+          readiness: p.readiness,
+          naDocTypes: p.naDocTypes || [],
+          applicationCount: (p.applicationLogs || []).length,
+          updatedAt: p.updatedAt,
+        })),
+      },
+    });
+  } catch (err: any) {
+    console.error("[AdminVault] Bulk student import failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "BULK_IMPORT_FAILED", message: err?.message || "Failed to import students" },
+    });
+  }
+});
+
 // GET /api/admin/vault/documents/:docId/download - Counselor document preview/download
 adminVaultRouter.get("/documents/:docId/download", async (req: Request, res: Response) => {
   try {
@@ -470,6 +551,88 @@ adminVaultRouter.post("/:id/applications", async (req: Request, res: Response) =
     return res.status(500).json({
       success: false,
       error: { code: "LOG_FAILED", message: err?.message || "Failed to save application log" },
+    });
+  }
+});
+
+// POST /api/admin/vault/:id/applications/bulk - Bulk import applications from CSV
+adminVaultRouter.post("/:id/applications/bulk", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const bulkAppsSchema = z.object({
+      applications: z.array(applicationLogSchema).min(1).max(100),
+    });
+    const parsed = bulkAppsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Provide at least one valid application with a university name.",
+          details: parsed.error.errors,
+        },
+      });
+    }
+
+    const updated = await vaultStore.addApplicationLogsBulk(
+      id,
+      parsed.data.applications,
+      req.user?.email || "Counselor"
+    );
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    return res.status(201).json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error("[AdminVault] Bulk add applications failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "BULK_LOG_FAILED", message: err?.message || "Failed to import applications" },
+    });
+  }
+});
+
+// PATCH /api/admin/vault/:id/applications/bulk - Batch update status or batch delete selected applications
+adminVaultRouter.patch("/:id/applications/bulk", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const batchSchema = z.object({
+      logIds: z.array(z.string().min(1)).min(1).max(200),
+      action: z.enum(["status", "delete"]),
+      status: z.enum(ALL_ACCEPTED_APP_STATUSES).optional(),
+    });
+    const parsed = batchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Invalid batch application update request.",
+          details: parsed.error.errors,
+        },
+      });
+    }
+
+    const updated = await vaultStore.batchUpdateApplicationLogs(
+      id,
+      parsed.data,
+      req.user?.email || "Counselor"
+    );
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    return res.json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error("[AdminVault] Batch update applications failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "BATCH_UPDATE_FAILED", message: err?.message || "Failed to update applications" },
     });
   }
 });

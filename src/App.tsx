@@ -290,17 +290,24 @@ export default function App() {
     setPrefilledUniversity("");
   };
 
+  const isCounselorWorkspaceRoute =
+    getStudentVaultIdFromPath(currentPath) !== null ||
+    isVaultDirectoryPath(currentPath) ||
+    isExtensionSettingsPath(currentPath);
+
   return (
     <div className="min-h-screen bg-white font-sans text-gray-800 antialiased flex flex-col justify-between overflow-x-clip">
       
-      {/* 1. Header Navigation */}
-      <Header 
-        activeSection={activeSection} 
-        setActiveSection={setActiveSection} 
-        onOpenAdmin={() => navigateTo("/login")} 
-        currentPath={currentPath}
-        navigateTo={navigateTo}
-      />
+      {/* 1. Header Navigation (hidden on internal Counselor Workspace & Extension Settings routes for full-screen workspace) */}
+      {!isCounselorWorkspaceRoute && (
+        <Header 
+          activeSection={activeSection} 
+          setActiveSection={setActiveSection} 
+          onOpenAdmin={() => navigateTo("/login")} 
+          currentPath={currentPath}
+          navigateTo={navigateTo}
+        />
+      )}
 
       {/* 2. Main content blocks */}
       <main className="flex-1">
@@ -454,19 +461,21 @@ export default function App() {
 
       </main>
 
-      {/* 3. Global footer */}
-      <Footer 
-        onLinkClick={(sectionId) => {
-          if (sectionId === "success-stories") {
-            navigateTo("/success-stories");
-          } else {
-            setActiveSection(sectionId);
-          }
-        }} 
-        onCityLinkClick={handleCitySelectPrefill} 
-        currentPath={currentPath}
-        navigateTo={navigateTo}
-      />
+      {/* 3. Global footer (hidden on internal Counselor Workspace & Extension Settings routes) */}
+      {!isCounselorWorkspaceRoute && (
+        <Footer 
+          onLinkClick={(sectionId) => {
+            if (sectionId === "success-stories") {
+              navigateTo("/success-stories");
+            } else {
+              setActiveSection(sectionId);
+            }
+          }} 
+          onCityLinkClick={handleCitySelectPrefill} 
+          currentPath={currentPath}
+          navigateTo={navigateTo}
+        />
+      )}
 
       {/* 4. Controls Console Drawer Overlay */}
       <AdminPanel
@@ -479,7 +488,7 @@ export default function App() {
       />
 
       {/* 5. Floating WhatsApp Button & Live Counselor Help Tooltip (public pages only) */}
-      {activeSection !== "admin" && (
+      {activeSection !== "admin" && !isCounselorWorkspaceRoute && (
       <div className="fixed bottom-6 left-6 z-50 flex flex-col items-start gap-2 max-w-[280px] sm:max-w-sm font-sans" id="floating-whatsapp-container">
         {showWaTooltip && (
           <div className="relative flex items-center gap-3 bg-white text-gray-800 py-3 pl-4 pr-10 rounded-2xl shadow-2xl border border-gray-100 transition-all duration-300 animate-bounce">

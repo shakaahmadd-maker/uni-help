@@ -38,6 +38,10 @@ import {
   MessageSquare,
   AlertTriangle,
   FileDown,
+  FileSpreadsheet,
+  Globe,
+  ArrowUpDown,
+  PackageCheck,
 } from "lucide-react";
 import {
   vaultApi,
@@ -60,6 +64,8 @@ import {
 import { authApi } from "../api/auth";
 import { getAuthToken, setAuthToken } from "../api/client";
 import { downloadStudentDossierPdf } from "../utils/dossierPdf";
+import { buildZipBlob, ZipInputFile } from "../utils/zipBuilder";
+import { BulkApplicationsCsvModal, BulkStudentsCsvModal } from "./VaultCsvModals";
 
 interface StudentVaultPageProps {
   studentId?: string;
@@ -640,12 +646,20 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
   // Overview Applications Tracker state
   const [countryFilter, setCountryFilter] = useState<string>("ALL");
+  const [appStatusFilter, setAppStatusFilter] = useState<string>("ALL");
+  const [appSearch, setAppSearch] = useState<string>("");
+  const [sortByDeadline, setSortByDeadline] = useState<boolean>(false);
+  const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
+  const [batchStatusValue, setBatchStatusValue] = useState<ApplicationStatus>("Forwarded");
+  const [runningBatchApp, setRunningBatchApp] = useState(false);
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [updatingAppId, setUpdatingAppId] = useState<string | null>(null);
   const [confirmDeleteAppId, setConfirmDeleteAppId] = useState<string | null>(null);
   const [savingMilestones, setSavingMilestones] = useState(false);
 
-  // Forward New Application Modal state
+  // Forward / Edit Application Modal state
   const [showAddAppModal, setShowAddAppModal] = useState(false);
+  const [editingAppId, setEditingAppId] = useState<string | null>(null);
   const [appUni, setAppUni] = useState("");
   const [appProgram, setAppProgram] = useState("");
   const [appCountry, setAppCountry] = useState("Germany");
@@ -656,6 +670,11 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const [appPortalUrl, setAppPortalUrl] = useState("");
   const [appNotes, setAppNotes] = useState("");
   const [savingApp, setSavingApp] = useState(false);
+
+  // Bulk CSV Import & ZIP Packet state
+  const [showImportAppsCsvModal, setShowImportAppsCsvModal] = useState(false);
+  const [showImportStudentsCsvModal, setShowImportStudentsCsvModal] = useState(false);
+  const [buildingZipPacket, setBuildingZipPacket] = useState(false);
 
   // Create New Student Modal state
   const [showNewStudentModal, setShowNewStudentModal] = useState(false);
@@ -884,11 +903,86 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   }, [normalizedApps]);
 
   const filteredApps = useMemo(() => {
-    if (countryFilter === "ALL") return normalizedApps;
-    return normalizedApps.filter(
-      (a) => (a.country || "Other").toLowerCase() === countryFilter.toLowerCase()
-    );
-  }, [normalizedApps, countryFilter]);
+    const q = appSearch.trim().toLowerCase();
+    const list = normalizedApps.filter((a) => {
+      if (
+        countryFilter !== "ALL" &&
+        (a.country || "Other").toLowerCase() !== countryFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (appStatusFilter !== "ALL" && a.status !== appStatusFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${a.university || ""} ${a.program || ""} ${a.portalType || ""} ${a.intake || ""} ${a.notes || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (!sortByDeadline) return list;
+
+    return [...list].sort((a, b) => {
+      const msA = parseDeadlineMs(a.deadline);
+      const msB = parseDeadlineMs(b.deadline);
+      if (msA === null && msB === null) return 0;
+      if (msA === null) return 1;
+      if (msB === null) return -1;
+      return msA - msB;
+    });
+  }, [normalizedApps, countryFilter, appStatusFilter, appSearch, sortByDeadline]);
+
+  const getDeadlineUrgency = useCallback(
+    (deadline?: string, status?: ApplicationStatus) => {
+      if (!deadline || !deadline.trim()) return null;
+      if (status === "Rejected" || status === "Unconditional Offer" || status === "Visa Applied") {
+        return null;
+      }
+      const ms = parseDeadlineMs(deadline);
+      if (ms === null) return null;
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const target = new Date(ms);
+      target.setHours(0, 0, 0, 0);
+      const diffDays = Math.round((target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
+      if (diffDays < 0) {
+        return {
+          label: `Overdue ${Math.abs(diffDays)}d`,
+          className: "bg-rose-100 text-rose-800 border-rose-200",
+        };
+      }
+      if (diffDays === 0) {
+        return {
+          label: "Due Today",
+          className: "bg-rose-100 text-rose-800 border-rose-200",
+        };
+      }
+      if (diffDays <= 7) {
+        return {
+          label: `Due in ${diffDays}d`,
+          className: "bg-rose-50 text-rose-700 border-rose-200",
+        };
+      }
+      if (diffDays <= 21) {
+        return {
+          label: `Due in ${diffDays}d`,
+          className: "bg-amber-50 text-amber-800 border-amber-200",
+        };
+      }
+      return {
+        label: `${diffDays}d left`,
+        className: "bg-slate-100 text-slate-600 border-slate-200",
+      };
+    },
+    []
+  );
+
+  // Clear selected application IDs when switching active student
+  useEffect(() => {
+    setSelectedAppIds([]);
+    setConfirmBatchDelete(false);
+  }, [activeProfile?.studentId]);
 
   const kpiStats = useMemo(() => {
     const total = normalizedApps.length;
@@ -1015,12 +1109,40 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     }
   };
 
+  const openCreateAppModal = () => {
+    setEditingAppId(null);
+    setAppUni("");
+    setAppProgram("");
+    setAppCountry("Germany");
+    setAppIntake("Winter 2027");
+    setAppPortalType("Uni-Assist");
+    setAppDeadline("");
+    setAppStatus("Forwarded");
+    setAppPortalUrl("");
+    setAppNotes("");
+    setShowAddAppModal(true);
+  };
+
+  const openEditAppModal = (app: ApplicationLogEntry & { status: ApplicationStatus }) => {
+    setEditingAppId(app.id);
+    setAppUni(app.university || "");
+    setAppProgram(app.program || "");
+    setAppCountry(app.country || "Germany");
+    setAppIntake(app.intake || "Winter 2027");
+    setAppPortalType(app.portalType || "Direct Portal");
+    setAppDeadline(app.deadline || "");
+    setAppStatus(app.status || "Forwarded");
+    setAppPortalUrl(app.portalUrl || "");
+    setAppNotes(app.notes || "");
+    setShowAddAppModal(true);
+  };
+
   const handleSubmitNewApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeProfile || !appUni.trim()) return;
     setSavingApp(true);
     try {
-      const updated = await vaultApi.addApplicationLog(activeProfile.studentId, {
+      const payload = {
         university: appUni.trim(),
         program: appProgram.trim(),
         country: appCountry,
@@ -1030,9 +1152,13 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         status: appStatus,
         portalUrl: appPortalUrl.trim(),
         notes: appNotes.trim(),
-      });
+      };
+      const updated = editingAppId
+        ? await vaultApi.updateApplicationLog(activeProfile.studentId, editingAppId, payload)
+        : await vaultApi.addApplicationLog(activeProfile.studentId, payload);
       syncProfileState(updated);
       setShowAddAppModal(false);
+      setEditingAppId(null);
       setAppUni("");
       setAppProgram("");
       setAppDeadline("");
@@ -1040,12 +1166,159 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       setAppNotes("");
       setAppStatus("Forwarded");
       setActiveTab("overview");
-      pushToast(`Logged application for ${appUni.trim()}.`, "success");
+      pushToast(
+        editingAppId
+          ? `Updated application for ${payload.university}.`
+          : `Logged application for ${payload.university}.`,
+        "success"
+      );
     } catch (err: any) {
-      pushToast(err?.message || "Could not log application.", "error");
+      pushToast(
+        err?.message || (editingAppId ? "Could not update application." : "Could not log application."),
+        "error"
+      );
     } finally {
       setSavingApp(false);
     }
+  };
+
+  const toggleSelectApp = (id: string) => {
+    setConfirmBatchDelete(false);
+    setSelectedAppIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllFilteredApps = () => {
+    setConfirmBatchDelete(false);
+    const filteredIds = filteredApps.map((a) => a.id);
+    const allSelected =
+      filteredIds.length > 0 && filteredIds.every((id) => selectedAppIds.includes(id));
+    if (allSelected) {
+      setSelectedAppIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedAppIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
+
+  const handleBatchApplyStatus = async () => {
+    if (!activeProfile || selectedAppIds.length === 0) return;
+    setRunningBatchApp(true);
+    try {
+      const updated = await vaultApi.batchUpdateApplicationLogs(activeProfile.studentId, {
+        logIds: selectedAppIds,
+        action: "status",
+        status: batchStatusValue,
+      });
+      syncProfileState(updated);
+      const count = selectedAppIds.length;
+      setSelectedAppIds([]);
+      pushToast(
+        `Updated ${count} application${count > 1 ? "s" : ""} to ${batchStatusValue}.`,
+        "success"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Bulk status update failed.", "error");
+    } finally {
+      setRunningBatchApp(false);
+    }
+  };
+
+  const handleBatchDeleteApps = async () => {
+    if (!activeProfile || selectedAppIds.length === 0) return;
+    setRunningBatchApp(true);
+    try {
+      const updated = await vaultApi.batchUpdateApplicationLogs(activeProfile.studentId, {
+        logIds: selectedAppIds,
+        action: "delete",
+      });
+      syncProfileState(updated);
+      const count = selectedAppIds.length;
+      setSelectedAppIds([]);
+      setConfirmBatchDelete(false);
+      pushToast(`Removed ${count} application${count > 1 ? "s" : ""} from tracker.`, "info");
+    } catch (err: any) {
+      pushToast(err?.message || "Bulk delete failed.", "error");
+    } finally {
+      setRunningBatchApp(false);
+    }
+  };
+
+  const handleDownloadApplicationPacketZip = async () => {
+    if (!activeProfile) return;
+    if (applicationDocs.length === 0) {
+      pushToast("Upload at least one Core Application Document to download a ZIP packet.", "info");
+      return;
+    }
+    setBuildingZipPacket(true);
+    try {
+      const usedNames = new Set<string>();
+      const zipEntries: ZipInputFile[] = [];
+      let idx = 1;
+      for (const doc of applicationDocs) {
+        const { blob } = await vaultApi.fetchCounselorDocumentBlob(doc.id);
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const slotLabel = (VAULT_DOC_TYPE_META[doc.docType as VaultDocType]?.label || doc.docType)
+          .replace(/[^a-zA-Z0-9]+/g, "_")
+          .replace(/^_|_$/g, "");
+        const cleanFile = (doc.fileName || "document.pdf").replace(/[^a-zA-Z0-9._-]+/g, "_");
+        let entryName = `${String(idx).padStart(2, "0")}_${slotLabel}_${cleanFile}`;
+        let dedupe = 2;
+        while (usedNames.has(entryName.toLowerCase())) {
+          entryName = `${String(idx).padStart(2, "0")}_${slotLabel}_${dedupe}_${cleanFile}`;
+          dedupe++;
+        }
+        usedNames.add(entryName.toLowerCase());
+        zipEntries.push({ name: entryName, data: bytes });
+        idx++;
+      }
+
+      const zipBlob = buildZipBlob(zipEntries);
+      const safeStudent = (activeProfile.fullName || activeProfile.studentId || "Student")
+        .replace(/[^a-zA-Z0-9]+/g, "_")
+        .replace(/^_|_$/g, "");
+      const url = URL.createObjectURL(zipBlob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${safeStudent}_Application_Docs.zip`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      pushToast(
+        `Downloaded ZIP packet with ${zipEntries.length} core document${zipEntries.length > 1 ? "s" : ""}.`,
+        "success"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Could not build Application Packet ZIP.", "error");
+    } finally {
+      setBuildingZipPacket(false);
+    }
+  };
+
+  const openMissingDocsEmailComposer = () => {
+    if (!activeProfile) return;
+    const missingLabels = (activeProfile.readiness?.missingCoreTypes || []).map(
+      (t) => VAULT_DOC_TYPE_META[t]?.label || t
+    );
+    const subject = `Action Required: Missing Application Documents — ${activeProfile.fullName} (UniHelp Consultants)`;
+    const checklist =
+      missingLabels.length > 0
+        ? missingLabels.map((m, i) => `${i + 1}. ${m}`).join("\n")
+        : "All required core documents are currently uploaded.";
+    const body = `Dear ${activeProfile.fullName},\n\nTo submit your upcoming university applications without delay, please upload the following pending documents to your UniHelp Student Portal:\n\n${checklist}\n\nDirect Upload Portal:\n${getStudentUploadPortalUrl()}\n(Sign in using your registered email: ${activeProfile.email || formState.email || "your email"})\n\nPlease upload clear PDF or high-resolution scans at your earliest convenience.\n\nWarm regards,\nUniHelp Consultants`;
+    const mailHref = `mailto:${encodeURIComponent(
+      activeProfile.email || formState.email || ""
+    )}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+    setComposer({
+      mode: "email",
+      title: "Email Missing Documents Checklist",
+      recipientLabel: activeProfile.email || formState.email || "No student email on file",
+      subject,
+      body,
+      href: mailHref,
+    });
   };
 
   const handleUpdateAppStatus = async (logId: string, nextStatus: ApplicationStatus) => {
@@ -1071,6 +1344,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       const updated = await vaultApi.deleteApplicationLog(activeProfile.studentId, logId);
       syncProfileState(updated);
       setConfirmDeleteAppId(null);
+      setSelectedAppIds((prev) => prev.filter((id) => id !== logId));
       pushToast("Application removed from tracker.", "info");
     } catch (err: any) {
       pushToast(err?.message || "Failed to remove application.", "error");
@@ -1572,17 +1846,26 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         <div className="max-w-[1600px] mx-auto bg-gradient-to-r from-[#1E3A8A] via-[#1E3A8A] to-[#1D4ED8] text-white rounded-2xl shadow-md px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           {/* Left: Breadcrumb & Active Student Identity */}
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs sm:text-sm text-blue-200 mb-1">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm text-blue-200 mb-1">
               <button
                 type="button"
                 onClick={() => onNavigate("/admin")}
-                className="hover:text-white transition inline-flex items-center gap-1"
+                className="hover:text-white transition inline-flex items-center gap-1 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Admin Dashboard
               </button>
               <span className="opacity-60">/</span>
               <span className="text-white/95 font-medium">Student Document Vault</span>
+              <span className="opacity-40 mx-1">·</span>
+              <button
+                type="button"
+                onClick={() => onNavigate("/")}
+                className="hover:text-white transition inline-flex items-center gap-1 text-blue-200/90 cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Website Home
+              </button>
             </div>
 
             {activeProfile ? (
@@ -1630,7 +1913,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
             <button
               type="button"
               disabled={!activeProfile}
-              onClick={() => setShowAddAppModal(true)}
+              onClick={openCreateAppModal}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs sm:text-sm font-semibold shadow-sm transition active:scale-[0.98] disabled:opacity-50"
             >
               <Plus className="w-4 h-4" />
@@ -1691,19 +1974,28 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     </span>
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => loadProfilesList()}
                     title="Refresh students"
-                    className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-slate-100 transition"
+                    className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-slate-100 transition cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${loadingProfiles ? "animate-spin" : ""}`} />
                   </button>
                   <button
                     type="button"
+                    onClick={() => setShowImportStudentsCsvModal(true)}
+                    title="Bulk import students via CSV"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-[#1E3A8A] border border-slate-200 text-[11px] font-semibold transition cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    CSV
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setShowNewStudentModal(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     New
@@ -2104,23 +2396,137 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                   {/* ========== TAB 1: OVERVIEW & APPLICATIONS ========== */}
                   {activeTab === "overview" && (
                     <div className="space-y-5">
-                      {/* Header & Country Filter */}
+                      {/* Smart Missing-Docs Readiness Alert + 1-Click Request & ZIP Packet Bar */}
+                      {(activeProfile.readiness?.missingCoreTypes?.length || 0) > 0 ? (
+                        <div className="rounded-2xl border border-amber-200 bg-amber-50/75 p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                              <span>
+                                {activeProfile.readiness?.missingCoreTypes.length} Required Core Document
+                                {(activeProfile.readiness?.missingCoreTypes.length || 0) > 1 ? "s" : ""} Still Missing
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(activeProfile.readiness?.missingCoreTypes || []).map((docType) => (
+                                <span
+                                  key={docType}
+                                  className="px-2 py-0.5 rounded-md bg-white border border-amber-200 text-amber-900 text-[11px] font-semibold"
+                                >
+                                  {VAULT_DOC_TYPE_META[docType]?.label || docType}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={openWhatsAppComposer}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Request via WhatsApp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={openMissingDocsEmailComposer}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100/70 border border-amber-300 text-amber-950 text-xs font-semibold transition cursor-pointer"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              Email Missing List
+                            </button>
+                            {applicationDocs.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={buildingZipPacket}
+                                onClick={handleDownloadApplicationPacketZip}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs font-semibold transition cursor-pointer"
+                              >
+                                {buildingZipPacket ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <PackageCheck className="w-3.5 h-3.5 text-[#FACC15]" />
+                                )}
+                                Packet (.zip)
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        applicationDocs.length > 0 && (
+                          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                              <span>
+                                All required Core Application Documents ({applicationDocs.length} file
+                                {applicationDocs.length > 1 ? "s" : ""}) are uploaded and ready for submission.
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={buildingZipPacket}
+                              onClick={handleDownloadApplicationPacketZip}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs font-semibold transition shrink-0 cursor-pointer"
+                            >
+                              {buildingZipPacket ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <PackageCheck className="w-3.5 h-3.5 text-[#FACC15]" />
+                              )}
+                              Download Application Packet (.zip)
+                            </button>
+                          </div>
+                        )
+                      )}
+
+                      {/* Header & Actions */}
                       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                         <div>
                           <h2 className="text-base sm:text-lg font-bold text-slate-900">
                             Applications Forwarded Tracker
                           </h2>
                           <p className="text-xs text-slate-500">
-                            Track every university submission, portal type, deadline, and update
-                            statuses in real time.
+                            Track every university submission, portal type, deadline urgency, and update statuses in real time.
                           </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowImportAppsCsvModal(true)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-[#1E3A8A] text-slate-700 hover:text-[#1E3A8A] text-xs font-semibold shadow-xs transition cursor-pointer"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                            Import CSV
+                          </button>
+                          <button
+                            type="button"
+                            onClick={openCreateAppModal}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Log Forwarded Application
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Search, Filter & Nearest Deadline Sort Toolbar */}
+                      <div className="flex flex-col md:flex-row md:items-center gap-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl p-2.5">
+                        <div className="relative flex-1">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={appSearch}
+                            onChange={(e) => setAppSearch(e.target.value)}
+                            placeholder="Search university, program, portal, or notes..."
+                            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-white focus:border-[#1D4ED8] outline-none"
+                          />
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <select
                             aria-label="Filter applications by country"
                             value={countryFilter}
                             onChange={(e) => setCountryFilter(e.target.value)}
-                            className="text-xs rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-700 outline-none focus:border-[#1D4ED8]"
+                            className="text-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 outline-none focus:border-[#1D4ED8]"
                           >
                             <option value="ALL">All Countries</option>
                             {availableCountries.map((c) => (
@@ -2129,24 +2535,128 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                               </option>
                             ))}
                           </select>
+                          <select
+                            aria-label="Filter applications by status"
+                            value={appStatusFilter}
+                            onChange={(e) => setAppStatusFilter(e.target.value)}
+                            className="text-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 outline-none focus:border-[#1D4ED8]"
+                          >
+                            <option value="ALL">All Statuses</option>
+                            {APPLICATION_STATUSES.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
                           <button
                             type="button"
-                            onClick={() => setShowAddAppModal(true)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition"
+                            onClick={() => setSortByDeadline((prev) => !prev)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                              sortByDeadline
+                                ? "bg-[#1E3A8A] text-white border-[#1E3A8A]"
+                                : "bg-white text-slate-700 border-slate-200 hover:border-[#1E3A8A]"
+                            }`}
                           >
-                            <Plus className="w-3.5 h-3.5" />
-                            Log Forwarded Application
+                            <ArrowUpDown className="w-3.5 h-3.5" />
+                            Nearest Deadline
                           </button>
                         </div>
                       </div>
 
+                      {/* Bulk Selection Action Bar */}
+                      {selectedAppIds.length > 0 && (
+                        <div className="rounded-xl bg-[#1E3A8A] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                          <div className="text-xs font-semibold">
+                            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-[#FACC15] text-[#172554] font-bold mr-2 tabular-nums">
+                              {selectedAppIds.length}
+                            </span>
+                            application{selectedAppIds.length > 1 ? "s" : ""} selected
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              aria-label="Bulk target status"
+                              value={batchStatusValue}
+                              onChange={(e) =>
+                                setBatchStatusValue(e.target.value as ApplicationStatus)
+                              }
+                              className="text-xs rounded-lg bg-white text-slate-900 font-semibold px-2.5 py-1.5 outline-none"
+                            >
+                              {APPLICATION_STATUSES.map((st) => (
+                                <option key={st} value={st}>
+                                  {st}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={runningBatchApp}
+                              onClick={handleBatchApplyStatus}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                            >
+                              {runningBatchApp ? "Updating..." : "Apply Status"}
+                            </button>
+                            {confirmBatchDelete ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={runningBatchApp}
+                                  onClick={handleBatchDeleteApps}
+                                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                                >
+                                  Confirm Delete ({selectedAppIds.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmBatchDelete(false)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={runningBatchApp}
+                                onClick={() => setConfirmBatchDelete(true)}
+                                className="px-3 py-1.5 rounded-lg bg-rose-500/90 hover:bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Delete
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedAppIds([]);
+                                setConfirmBatchDelete(false);
+                              }}
+                              className="px-2 py-1.5 text-xs text-blue-200 hover:text-white cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Interactive Applications Table */}
                       <div className="border border-slate-200 rounded-2xl overflow-hidden">
                         <div className="overflow-x-auto">
-                          <table className="w-full text-left border-collapse min-w-[820px]">
+                          <table className="w-full text-left border-collapse min-w-[880px]">
                             <thead>
                               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
-                                <th className="px-4 py-3">University & Program</th>
+                                <th className="pl-4 pr-2 py-3 w-9">
+                                  <input
+                                    type="checkbox"
+                                    aria-label="Select all visible applications"
+                                    checked={
+                                      filteredApps.length > 0 &&
+                                      filteredApps.every((a) => selectedAppIds.includes(a.id))
+                                    }
+                                    onChange={toggleSelectAllFilteredApps}
+                                    className="h-4 w-4 rounded border-slate-300 text-[#1E3A8A] focus:ring-[#1E3A8A] cursor-pointer"
+                                  />
+                                </th>
+                                <th className="px-3 py-3">University & Program</th>
                                 <th className="px-3 py-3">Country</th>
                                 <th className="px-3 py-3">Intake & Portal</th>
                                 <th className="px-3 py-3">Forwarded / Deadline</th>
@@ -2158,26 +2668,35 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                               {filteredApps.length === 0 ? (
                                 <tr>
                                   <td
-                                    colSpan={6}
+                                    colSpan={7}
                                     className="px-6 py-10 text-center text-slate-500"
                                   >
                                     <p className="font-semibold text-slate-700 mb-1">
                                       {normalizedApps.length === 0
                                         ? "No university applications forwarded yet"
-                                        : `No applications logged for ${countryFilter}`}
+                                        : "No applications match your active search or filters"}
                                     </p>
                                     <p className="text-xs text-slate-500 mb-3">
-                                      Log a forwarded portal application manually or sync directly
-                                      from the UniHelp Chrome Extension.
+                                      Log a forwarded portal application manually, bulk upload a CSV spreadsheet, or sync directly from the UniHelp Chrome Extension.
                                     </p>
-                                    <button
-                                      type="button"
-                                      onClick={() => setShowAddAppModal(true)}
-                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold"
-                                    >
-                                      <Plus className="w-3.5 h-3.5" />
-                                      Forward First Application
-                                    </button>
+                                    <div className="inline-flex flex-wrap items-center justify-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={openCreateAppModal}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        Forward First Application
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowImportAppsCsvModal(true)}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-[#1E3A8A] text-slate-700 text-xs font-semibold cursor-pointer"
+                                      >
+                                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                                        Import from CSV
+                                      </button>
+                                    </div>
                                   </td>
                                 </tr>
                               ) : (
@@ -2185,12 +2704,27 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                   const statusStyle =
                                     STATUS_SELECT_STYLES[app.status] ||
                                     STATUS_SELECT_STYLES.Draft;
+                                  const isSelected = selectedAppIds.includes(app.id);
+                                  const urgency = getDeadlineUrgency(app.deadline, app.status);
                                   return (
                                     <tr
                                       key={app.id}
-                                      className="hover:bg-slate-50/70 transition align-top"
+                                      className={`transition align-top ${
+                                        isSelected
+                                          ? "bg-blue-50/50"
+                                          : "hover:bg-slate-50/70"
+                                      }`}
                                     >
-                                      <td className="px-4 py-3.5">
+                                      <td className="pl-4 pr-2 py-3.5">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`Select ${app.university}`}
+                                          checked={isSelected}
+                                          onChange={() => toggleSelectApp(app.id)}
+                                          className="h-4 w-4 rounded border-slate-300 text-[#1E3A8A] focus:ring-[#1E3A8A] cursor-pointer mt-0.5"
+                                        />
+                                      </td>
+                                      <td className="px-3 py-3.5">
                                         <div className="font-bold text-slate-900">
                                           {app.university}
                                         </div>
@@ -2228,8 +2762,17 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                             {formatShortDate(app.forwardedDate || app.appliedAt)}
                                           </span>
                                         </div>
-                                        <div className="text-[11px] text-rose-600 font-semibold mt-0.5">
-                                          Due: {app.deadline || "Not set"}
+                                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                          <span className="text-[11px] text-slate-700 font-semibold">
+                                            Due: {app.deadline || "Not set"}
+                                          </span>
+                                          {urgency && (
+                                            <span
+                                              className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${urgency.className}`}
+                                            >
+                                              {urgency.label}
+                                            </span>
+                                          )}
                                         </div>
                                       </td>
 
@@ -2280,9 +2823,17 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                           <div className="inline-flex items-center gap-1">
                                             <button
                                               type="button"
+                                              title="Edit application details"
+                                              onClick={() => openEditAppModal(app)}
+                                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition cursor-pointer"
+                                            >
+                                              <Pencil className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
                                               title="Open Document Checklist"
                                               onClick={() => setActiveTab("application_docs")}
-                                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition"
+                                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition cursor-pointer"
                                             >
                                               <FolderOpen className="w-3.5 h-3.5" />
                                             </button>
@@ -2293,7 +2844,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                                 onClick={() =>
                                                   copyToClipboard(app.portalUrl, "Portal URL")
                                                 }
-                                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition"
+                                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition cursor-pointer"
                                               >
                                                 <Copy className="w-3.5 h-3.5" />
                                               </button>
@@ -2310,7 +2861,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                                 );
                                                 setActiveTab("timeline");
                                               }}
-                                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition"
+                                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition cursor-pointer"
                                             >
                                               <MessageSquare className="w-3.5 h-3.5" />
                                             </button>
@@ -2318,7 +2869,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                               type="button"
                                               title="Delete application entry"
                                               onClick={() => setConfirmDeleteAppId(app.id)}
-                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                                             >
                                               <Trash2 className="w-3.5 h-3.5" />
                                             </button>
@@ -2741,12 +3292,29 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
                       {/* Saved Application Files List */}
                       <div>
-                        <h3 className="text-sm font-bold text-slate-800 mb-3">
-                          Saved Application Documents{" "}
-                          <span className="text-slate-500 tabular-nums">
-                            ({applicationDocs.length})
-                          </span>
-                        </h3>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                          <h3 className="text-sm font-bold text-slate-800">
+                            Saved Application Documents{" "}
+                            <span className="text-slate-500 tabular-nums">
+                              ({applicationDocs.length})
+                            </span>
+                          </h3>
+                          {applicationDocs.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={buildingZipPacket}
+                              onClick={handleDownloadApplicationPacketZip}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs font-semibold transition cursor-pointer"
+                            >
+                              {buildingZipPacket ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <PackageCheck className="w-3.5 h-3.5 text-[#FACC15]" />
+                              )}
+                              Download Application Packet (.zip)
+                            </button>
+                          )}
+                        </div>
                         {applicationDocs.length === 0 ? (
                           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
                             No core application documents uploaded yet. Upload into any slot above.
@@ -3370,11 +3938,14 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         </section>
       </main>
 
-      {/* ==================== MODAL: FORWARD NEW APPLICATION ==================== */}
+      {/* ==================== MODAL: FORWARD / EDIT APPLICATION ==================== */}
       {showAddAppModal && activeProfile && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowAddAppModal(false)}
+          onClick={() => {
+            setShowAddAppModal(false);
+            setEditingAppId(null);
+          }}
         >
           <div
             className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden"
@@ -3382,14 +3953,21 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
           >
             <div className="bg-[#1E3A8A] text-white px-5 py-4 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold">Log Forwarded University Application</h3>
+                <h3 className="text-sm font-bold">
+                  {editingAppId
+                    ? "Edit University Application"
+                    : "Log Forwarded University Application"}
+                </h3>
                 <p className="text-[11px] text-blue-200">
                   Student: <span className="font-semibold text-white">{activeProfile.fullName}</span>
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowAddAppModal(false)}
+                onClick={() => {
+                  setShowAddAppModal(false);
+                  setEditingAppId(null);
+                }}
                 className="text-blue-200 hover:text-white p-1"
               >
                 <X className="w-4 h-4" />
@@ -3433,6 +4011,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     onChange={(e) => setAppCountry(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none"
                   >
+                    {!COUNTRY_OPTIONS.includes(appCountry) && appCountry && (
+                      <option value={appCountry}>{appCountry}</option>
+                    )}
                     {COUNTRY_OPTIONS.map((c) => (
                       <option key={c} value={c}>
                         {c}
@@ -3447,6 +4028,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     onChange={(e) => setAppIntake(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none"
                   >
+                    {!INTAKE_OPTIONS.includes(appIntake) && appIntake && (
+                      <option value={appIntake}>{appIntake}</option>
+                    )}
                     {INTAKE_OPTIONS.map((intake) => (
                       <option key={intake} value={intake}>
                         {intake}
@@ -3464,6 +4048,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     onChange={(e) => setAppPortalType(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none"
                   >
+                    {!PORTAL_TYPE_OPTIONS.includes(appPortalType) && appPortalType && (
+                      <option value={appPortalType}>{appPortalType}</option>
+                    )}
                     {PORTAL_TYPE_OPTIONS.map((pt) => (
                       <option key={pt} value={pt}>
                         {pt}
@@ -3478,7 +4065,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     type="text"
                     value={appDeadline}
                     onChange={(e) => setAppDeadline(e.target.value)}
-                    placeholder="e.g., Jan 31, 2027"
+                    placeholder="e.g., 2026-05-31 or Jan 31, 2027"
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
                   />
                 </div>
@@ -3486,7 +4073,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Initial Status</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {editingAppId ? "Status" : "Initial Status"}
+                  </label>
                   <select
                     value={appStatus}
                     onChange={(e) => setAppStatus(e.target.value as ApplicationStatus)}
@@ -3529,7 +4118,10 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddAppModal(false)}
+                  onClick={() => {
+                    setShowAddAppModal(false);
+                    setEditingAppId(null);
+                  }}
                   className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50"
                 >
                   Cancel
@@ -3540,7 +4132,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white font-semibold shadow-sm disabled:opacity-50"
                 >
                   {savingApp && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  Save Application
+                  {editingAppId ? "Update Application" : "Save Application"}
                 </button>
               </div>
             </form>
@@ -3815,6 +4407,39 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
             </div>
           </div>
         </div>
+      )}
+
+      {/* ==================== MODAL: BULK CSV IMPORTS ==================== */}
+      {showImportAppsCsvModal && activeProfile && (
+        <BulkApplicationsCsvModal
+          studentId={activeProfile.studentId}
+          studentName={activeProfile.fullName}
+          existingLogs={normalizedApps}
+          onClose={() => setShowImportAppsCsvModal(false)}
+          onImported={(updated, count) => {
+            syncProfileState(updated);
+            setShowImportAppsCsvModal(false);
+            pushToast(
+              `Imported ${count} application${count > 1 ? "s" : ""} from CSV.`,
+              "success"
+            );
+          }}
+        />
+      )}
+
+      {showImportStudentsCsvModal && (
+        <BulkStudentsCsvModal
+          existingProfiles={profilesList}
+          onClose={() => setShowImportStudentsCsvModal(false)}
+          onImported={async (count) => {
+            setShowImportStudentsCsvModal(false);
+            await loadProfilesList();
+            pushToast(
+              `Imported ${count} student${count > 1 ? "s" : ""} into the vault directory.`,
+              "success"
+            );
+          }}
+        />
       )}
 
       {/* ==================== TOAST CONTAINER ==================== */}

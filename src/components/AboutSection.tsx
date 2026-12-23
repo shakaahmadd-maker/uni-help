@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
+import aboutUsCounselingTeamImg from "../assets/images/about_us_counseling_team_1793878050703.jpg";
 import { 
   Compass, 
   Check, 
@@ -465,14 +466,16 @@ export default function AboutSection({ onConsult }: AboutSectionProps) {
               <div className="absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-black/20 via-transparent to-transparent pointer-events-none z-10" />
               
               <img 
-                src="/src/assets/images/about_us_counseling_team_1793878050703.jpg" 
+                src={aboutUsCounselingTeamImg} 
                 alt="Uni Help Consultants - Professional counseling team guiding university student" 
                 className="w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-700 ease-out block"
                 loading="lazy"
                 decoding="async"
-                referrerPolicy="no-referrer"
                 onError={(e) => {
-                  (e.target as HTMLImageElement).src = "https://images.unsplash.com/photo-1523240795612-9a054b0db644?q=80&w=1000&auto=format&fit=crop";
+                  const img = e.currentTarget;
+                  if (img.dataset.fallbackApplied) return;
+                  img.dataset.fallbackApplied = "1";
+                  img.src = "https://images.unsplash.com/photo-1523240795612-9a054b0db644?q=80&w=1000&auto=format&fit=crop";
                 }}
               />
             </div>

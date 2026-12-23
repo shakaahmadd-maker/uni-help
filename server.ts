@@ -876,6 +876,56 @@ app.post("/api/admin/vault", requireAdminSession, (req: Request, res: Response) 
   res.status(201).json({ success: true, data: profile });
 });
 
+app.post("/api/admin/vault/bulk", requireAdminSession, (req: Request, res: Response) => {
+  const students = Array.isArray(req.body?.students) ? req.body.students : [];
+  if (students.length === 0) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Provide at least one student row to import." },
+    });
+  }
+  const imported = [];
+  for (const s of students.slice(0, 200)) {
+    const fullName = String(s?.fullName || "").trim();
+    const studentId = String(s?.studentId || "").trim();
+    if (!fullName || !studentId) continue;
+    const saved = upsertLocalProfile({
+      studentId,
+      fullName,
+      email: s?.email ? String(s.email).trim() : null,
+      phone: s?.phone ? String(s.phone).trim() : null,
+      extractedJson: s?.extractedJson
+        ? normalizeExtractedJson({
+            ...s.extractedJson,
+            fullName,
+            email: String(s?.email || "").trim(),
+            phone: String(s?.phone || "").trim(),
+          })
+        : undefined,
+    });
+    imported.push(saved);
+  }
+  return res.status(201).json({
+    success: true,
+    data: {
+      importedCount: imported.length,
+      profiles: imported.map((p) => ({
+        id: p.id,
+        studentId: p.studentId,
+        fullName: p.fullName,
+        email: p.email,
+        phone: p.phone,
+        status: p.status,
+        docCount: p.documents.length,
+        readiness: p.readiness,
+        naDocTypes: p.naDocTypes || [],
+        applicationCount: (p.applicationLogs || []).length,
+        updatedAt: p.updatedAt,
+      })),
+    },
+  });
+});
+
 app.get(
   "/api/admin/vault/documents/:docId/download",
   requireAdminSession,
@@ -1135,6 +1185,120 @@ app.post(
     target.updatedAt = now;
     writeFallbackVaultDb(db);
     return res.status(201).json({ success: true, data: enrichLocalProfile(target) });
+  }
+);
+
+app.post(
+  "/api/admin/vault/:id/applications/bulk",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const incoming = Array.isArray(req.body?.applications) ? req.body.applications : [];
+    if (incoming.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Provide at least one application row." },
+      });
+    }
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const now = new Date().toISOString();
+    const counselor = (req as any).adminSession?.email || "Counselor";
+    const newItems = incoming
+      .filter((item: any) => String(item?.university || "").trim().length > 0)
+      .slice(0, 100)
+      .map((item: any) =>
+        normalizeApplicationLogEntry({
+          ...item,
+          id: `app_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+          university: String(item.university).trim(),
+          appliedAt: now,
+          forwardedDate: item.forwardedDate || now.slice(0, 10),
+          counselorName: item.counselorName || counselor,
+          status: normalizeApplicationStatus(item.status || "Forwarded"),
+        })
+      );
+
+    if (newItems.length > 0) {
+      const tlItem: CaseTimelineEntry = {
+        id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+        tag: "Application",
+        text: `Bulk imported ${newItems.length} application${newItems.length > 1 ? "s" : ""} via CSV (${newItems
+          .slice(0, 3)
+          .map((i: any) => i.university)
+          .join(", ")}${newItems.length > 3 ? ` +${newItems.length - 3} more` : ""}).`,
+        createdAt: now,
+        author: counselor,
+      };
+      target.applicationLogs = [...newItems, ...(target.applicationLogs || [])].slice(0, 200);
+      target.timeline = [tlItem, ...(target.timeline || [])].slice(0, 200);
+      target.updatedAt = now;
+      writeFallbackVaultDb(db);
+    }
+    return res.status(201).json({ success: true, data: enrichLocalProfile(target) });
+  }
+);
+
+app.patch(
+  "/api/admin/vault/:id/applications/bulk",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const logIds = Array.isArray(req.body?.logIds) ? req.body.logIds.map(String) : [];
+    const action = req.body?.action === "delete" ? "delete" : "status";
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const idSet = new Set(logIds);
+    const logs = (target.applicationLogs || []).map((l) => normalizeApplicationLogEntry(l));
+    const now = new Date().toISOString();
+    const counselor = (req as any).adminSession?.email || "Counselor";
+    let tlText = "";
+
+    if (action === "delete") {
+      const removed = logs.filter((l) => idSet.has(l.id)).length;
+      target.applicationLogs = logs.filter((l) => !idSet.has(l.id));
+      if (removed > 0) tlText = `Removed ${removed} application${removed > 1 ? "s" : ""} in bulk.`;
+    } else if (req.body?.status) {
+      const nextStatus = normalizeApplicationStatus(req.body.status);
+      let changed = 0;
+      target.applicationLogs = logs.map((l) => {
+        if (!idSet.has(l.id)) return l;
+        changed++;
+        return normalizeApplicationLogEntry({ ...l, status: nextStatus });
+      });
+      if (changed > 0) {
+        tlText = `Bulk updated ${changed} application${changed > 1 ? "s" : ""} → ${nextStatus}.`;
+      }
+    }
+
+    if (tlText) {
+      target.timeline = [
+        {
+          id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+          tag: "Application",
+          text: tlText,
+          createdAt: now,
+          author: counselor,
+        },
+        ...(target.timeline || []),
+      ].slice(0, 200);
+    }
+
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    return res.json({ success: true, data: enrichLocalProfile(target) });
   }
 );
 

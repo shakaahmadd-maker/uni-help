@@ -561,7 +561,7 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 pt-32 sm:pt-36 pb-16 px-4 sm:px-6 lg:px-8 text-slate-900">
+    <div className="min-h-screen bg-slate-50 pt-6 sm:pt-8 pb-16 px-4 sm:px-6 lg:px-8 text-slate-900">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Top Royal Blue Header Bar */}
         <div className="bg-[#1E3A8A] text-white rounded-xl p-6 shadow-sm">
@@ -580,6 +580,14 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigate("/")}
+                className="px-3.5 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                <span>Website Home</span>
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigate("/admin")}

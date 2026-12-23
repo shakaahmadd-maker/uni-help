@@ -8,11 +8,12 @@ import {
 import { motion, AnimatePresence } from "motion/react";
 import { DESTINATIONS_DATA, Destination } from "../destinationsData";
 import { submissionsApi } from "../api/submissions";
+import defaultDestinationFallbackImg from "../assets/images/academic_counseling_header_1779795241888.png";
 
 // High-resolution visual cover images for the 21 unique destinations
 const DESTINATION_IMAGES: Record<string, string> = {
   usa: 'https://images.unsplash.com/photo-1485738422979-f5c462d49f74?auto=format&fit=crop&w=1200&q=80',
-  uk: 'https://images.unsplash.com/photo-1513635269975-59663e0ca1ad?auto=format&fit=crop&w=1200&q=80',
+  uk: 'https://images.unsplash.com/photo-1529655683826-aba9b3e77383?auto=format&fit=crop&w=1200&q=80',
   australia: 'https://images.unsplash.com/photo-1506973035872-a4ec16b8e8d9?auto=format&fit=crop&w=1200&q=80',
   germany: 'https://images.unsplash.com/photo-1467269204594-9661b134dd2b?auto=format&fit=crop&w=1200&q=80',
   france: 'https://images.unsplash.com/photo-1502602898657-3e91760cbb34?auto=format&fit=crop&w=1200&q=80',
@@ -20,10 +21,10 @@ const DESTINATION_IMAGES: Record<string, string> = {
   "south-korea": 'https://images.unsplash.com/photo-1538485399081-7191377e8241?auto=format&fit=crop&w=1200&q=80',
   hungary: 'https://images.unsplash.com/photo-1549877452-9c387954fbc2?auto=format&fit=crop&w=1200&q=80',
   lithuania: 'https://images.unsplash.com/photo-1588668214407-6ea9a6d8c272?auto=format&fit=crop&w=1200&q=80',
-  latvia: 'https://images.unsplash.com/photo-1563297125-e6a88b8e0a30?auto=format&fit=crop&w=1200&q=80',
+  latvia: 'https://images.unsplash.com/photo-1565008576549-57569a49371d?auto=format&fit=crop&w=1200&q=80',
   denmark: 'https://images.unsplash.com/photo-1513622470522-26c3c8a854bc?auto=format&fit=crop&w=1200&q=80',
   finland: 'https://images.unsplash.com/photo-1517411032315-54ef2cb783bb?auto=format&fit=crop&w=1200&q=80',
-  ireland: 'https://images.unsplash.com/photo-1549880181-56a44cf8a4a1?auto=format&fit=crop&w=1200&q=80',
+  ireland: 'https://images.unsplash.com/photo-1590089415225-401ed6f9db8e?auto=format&fit=crop&w=1200&q=80',
   canada: 'https://images.unsplash.com/photo-1503614472-8c93d56e92ce?auto=format&fit=crop&w=1200&q=80',
   brazil: 'https://images.unsplash.com/photo-1483729558449-99ef09a8c325?auto=format&fit=crop&w=1200&q=80',
   japan: 'https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=1200&q=80',
@@ -753,7 +754,7 @@ export default function DestinationsSection({
           <div 
             className="absolute inset-0 bg-cover bg-center bg-no-repeat transition-all duration-1000 scale-105 pointer-events-none opacity-30 select-none z-0"
             style={{ 
-              backgroundImage: `url(${DESTINATION_IMAGES[selectedDestination.id] || "https://images.unsplash.com/photo-1523050854058-8df90110c9f1?auto=format&fit=crop&w=1200&q=80"})` 
+              backgroundImage: `url(${DESTINATION_IMAGES[selectedDestination.id] || defaultDestinationFallbackImg})` 
             }}
           />
           <div className="absolute inset-0 bg-gradient-to-r from-brand-blue-950 via-slate-950/80 to-transparent z-0" />
@@ -1239,7 +1240,7 @@ export default function DestinationsSection({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
             {filteredDestinations.map((dest) => {
               const isCompared = compareList.some(item => item.id === dest.id);
-              const customImageUrl = DESTINATION_IMAGES[dest.id] || "https://images.unsplash.com/photo-1523050854058-8df90110c9f1?auto=format&fit=crop&w=600&q=80";
+              const customImageUrl = DESTINATION_IMAGES[dest.id] || defaultDestinationFallbackImg;
               
               let visaBadgeColor = '';
               if (dest.visaDifficulty === 'High') visaBadgeColor = 'bg-sky-50 text-sky-700 border-sky-200';
@@ -1261,7 +1262,10 @@ export default function DestinationsSection({
                       decoding="async"
                       referrerPolicy="no-referrer"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = "https://images.unsplash.com/photo-1523050854058-8df90110c9f1?auto=format&fit=crop&w=800&q=80";
+                        const img = e.currentTarget;
+                        if (img.dataset.fallbackApplied) return;
+                        img.dataset.fallbackApplied = "1";
+                        img.src = defaultDestinationFallbackImg;
                       }}
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-900/40 to-slate-950/20" />
