@@ -19,6 +19,170 @@ export const VAULT_DOC_TYPES = [
 
 export type VaultDocType = (typeof VAULT_DOC_TYPES)[number];
 
+export const CORE_APPLICATION_DOC_TYPES = [
+  "PASSPORT",
+  "MATRIC_SSC",
+  "INTER_HSSC",
+  "TRANSCRIPT",
+  "DEGREE",
+  "IELTS",
+  "CV",
+  "SOP",
+  "LOR",
+  "EXPERIENCE_LETTER",
+] as const;
+
+export type CoreApplicationDocType = (typeof CORE_APPLICATION_DOC_TYPES)[number];
+
+export const APPLICATION_STATUSES = [
+  "Draft",
+  "Ready to Forward",
+  "Forwarded",
+  "Under Review",
+  "Conditional Offer",
+  "Unconditional Offer",
+  "Rejected",
+  "Visa Applied",
+] as const;
+
+export type ApplicationStatus = (typeof APPLICATION_STATUSES)[number];
+
+export const CASE_TIMELINE_TAGS = ["General", "Application", "Document", "Visa"] as const;
+export type CaseTimelineTag = (typeof CASE_TIMELINE_TAGS)[number];
+
+export type VisaMilestones = [boolean, boolean, boolean, boolean];
+
+export interface CaseTimelineEntry {
+  id: string;
+  tag: CaseTimelineTag;
+  text: string;
+  createdAt: string;
+  author?: string;
+}
+
+export interface FollowUpReminder {
+  text: string;
+  scheduledAt: string;
+}
+
+export interface ApplicationLogEntry {
+  id: string;
+  university: string;
+  program: string;
+  country: string;
+  intake: string;
+  portalType: string;
+  portalUrl: string;
+  forwardedDate: string;
+  deadline: string;
+  appliedAt: string;
+  attachedDocs: string[];
+  missingDocs: string[];
+  notes?: string;
+  counselorName?: string;
+  status: ApplicationStatus;
+}
+
+export interface VaultWorkspaceMeta {
+  naDocTypes: VaultDocType[];
+  applicationLogs: ApplicationLogEntry[];
+  visaMilestones: VisaMilestones;
+  timeline: CaseTimelineEntry[];
+  followUp: FollowUpReminder | null;
+}
+
+export function normalizeApplicationStatus(raw?: string | null): ApplicationStatus {
+  const val = String(raw || "").trim();
+  if (!val) return "Draft";
+  const lower = val.toLowerCase();
+  if (lower === "submitted") return "Forwarded";
+  if (lower === "in_progress" || lower === "in progress") return "Draft";
+  if (lower === "offer_received" || lower === "offer received") return "Conditional Offer";
+  const exact = APPLICATION_STATUSES.find((s) => s.toLowerCase() === lower);
+  return exact || "Draft";
+}
+
+export function normalizeTimelineTag(raw?: string | null): CaseTimelineTag {
+  const lower = String(raw || "").trim().toLowerCase();
+  const match = CASE_TIMELINE_TAGS.find((t) => t.toLowerCase() === lower);
+  return match || "General";
+}
+
+export function normalizeVisaMilestones(raw?: any): VisaMilestones {
+  if (!Array.isArray(raw)) return [false, false, false, false];
+  return [Boolean(raw[0]), Boolean(raw[1]), Boolean(raw[2]), Boolean(raw[3])];
+}
+
+export function normalizeFollowUp(raw?: any): FollowUpReminder | null {
+  if (!raw || typeof raw !== "object") return null;
+  const text = String(raw.text || "").trim().slice(0, 500);
+  const scheduledAt = String(raw.scheduledAt || "").trim().slice(0, 120);
+  if (!text && !scheduledAt) return null;
+  return { text, scheduledAt };
+}
+
+export function normalizeApplicationLogEntry(entry: any): ApplicationLogEntry {
+  const appliedAt =
+    typeof entry?.appliedAt === "string" && entry.appliedAt.trim()
+      ? entry.appliedAt.trim()
+      : new Date().toISOString();
+  const forwardedDate =
+    typeof entry?.forwardedDate === "string" && entry.forwardedDate.trim()
+      ? entry.forwardedDate.trim().slice(0, 60)
+      : appliedAt.slice(0, 10);
+  return {
+    id:
+      typeof entry?.id === "string" && entry.id.trim()
+        ? entry.id.trim()
+        : `app_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+    university: String(entry?.university || "University Portal").trim().slice(0, 200),
+    program: String(entry?.program || "").trim().slice(0, 200),
+    country: String(entry?.country || "").trim().slice(0, 80),
+    intake: String(entry?.intake || "").trim().slice(0, 80),
+    portalType: String(entry?.portalType || "").trim().slice(0, 80),
+    portalUrl: String(entry?.portalUrl || "").trim().slice(0, 1000),
+    forwardedDate,
+    deadline: String(entry?.deadline || "").trim().slice(0, 80),
+    appliedAt,
+    attachedDocs: Array.isArray(entry?.attachedDocs)
+      ? entry.attachedDocs.map((x: any) => String(x).slice(0, 160)).slice(0, 30)
+      : [],
+    missingDocs: Array.isArray(entry?.missingDocs)
+      ? entry.missingDocs.map((x: any) => String(x).slice(0, 160)).slice(0, 30)
+      : [],
+    notes: typeof entry?.notes === "string" ? entry.notes.trim().slice(0, 1000) : "",
+    counselorName:
+      typeof entry?.counselorName === "string" ? entry.counselorName.trim().slice(0, 120) : "",
+    status: normalizeApplicationStatus(entry?.status),
+  };
+}
+
+export function normalizeTimelineEntry(entry: any): CaseTimelineEntry | null {
+  if (!entry || typeof entry !== "object") return null;
+  const text = String(entry.text || "").trim().slice(0, 1000);
+  if (!text) return null;
+  return {
+    id:
+      typeof entry.id === "string" && entry.id.trim()
+        ? entry.id.trim()
+        : `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+    tag: normalizeTimelineTag(entry.tag),
+    text,
+    createdAt:
+      typeof entry.createdAt === "string" && entry.createdAt.trim()
+        ? entry.createdAt.trim()
+        : new Date().toISOString(),
+    author: typeof entry.author === "string" ? entry.author.trim().slice(0, 120) : undefined,
+  };
+}
+
+export interface VaultReadinessSummary {
+  readyCount: number;
+  applicableCount: number;
+  totalCore: number;
+  missingCoreTypes: CoreApplicationDocType[];
+}
+
 export interface ExtractedStudentProfile {
   // Identity, Passport & National ID
   fullName: string;
@@ -148,6 +312,7 @@ export interface VaultDocRecord {
   fileName: string;
   mimeType: string;
   fileUrl: string;
+  fileSizeBytes?: number;
   uploadedBy: string;
   uploadedAt: string;
 }
@@ -160,6 +325,12 @@ export interface VaultProfileRecord {
   email?: string | null;
   phone?: string | null;
   extractedJson: ExtractedStudentProfile;
+  naDocTypes?: VaultDocType[];
+  applicationLogs?: ApplicationLogEntry[];
+  visaMilestones?: VisaMilestones;
+  timeline?: CaseTimelineEntry[];
+  followUp?: FollowUpReminder | null;
+  readiness?: VaultReadinessSummary;
   status: "draft" | "verified";
   updatedAt: string;
   documents: VaultDocRecord[];
@@ -365,6 +536,112 @@ export function normalizeExtractedJson(
   if (!result.email && fallback?.email) result.email = fallback.email;
   if (!result.phone && fallback?.phone) result.phone = fallback.phone;
   return result;
+}
+
+export function extractWorkspaceMeta(rawExtractedJson: any): VaultWorkspaceMeta {
+  const meta =
+    rawExtractedJson && typeof rawExtractedJson === "object" && rawExtractedJson._workspaceMeta
+      ? rawExtractedJson._workspaceMeta
+      : {};
+  const rawNa = Array.isArray(meta.naDocTypes) ? meta.naDocTypes : [];
+  const naSet = new Set<VaultDocType>();
+  for (const item of rawNa) {
+    if (typeof item === "string" && item.trim()) {
+      naSet.add(normalizeDocType(item));
+    }
+  }
+
+  const rawLogs = Array.isArray(meta.applicationLogs) ? meta.applicationLogs : [];
+  const applicationLogs: ApplicationLogEntry[] = rawLogs
+    .filter((entry: any) => entry && typeof entry === "object" && typeof entry.university === "string")
+    .map((entry: any) => normalizeApplicationLogEntry(entry))
+    .slice(0, 200);
+
+  const rawTimeline = Array.isArray(meta.timeline) ? meta.timeline : [];
+  const timeline: CaseTimelineEntry[] = rawTimeline
+    .map((entry: any) => normalizeTimelineEntry(entry))
+    .filter((entry: CaseTimelineEntry | null): entry is CaseTimelineEntry => Boolean(entry))
+    .slice(0, 200);
+
+  return {
+    naDocTypes: Array.from(naSet),
+    applicationLogs,
+    visaMilestones: normalizeVisaMilestones(meta.visaMilestones),
+    timeline,
+    followUp: normalizeFollowUp(meta.followUp),
+  };
+}
+
+export function attachWorkspaceMetaToJson(
+  profile: ExtractedStudentProfile,
+  meta: VaultWorkspaceMeta
+): Record<string, any> {
+  return {
+    ...profile,
+    _workspaceMeta: {
+      naDocTypes: Array.from(new Set(meta.naDocTypes.map((d) => normalizeDocType(d)))),
+      applicationLogs: meta.applicationLogs.map((l) => normalizeApplicationLogEntry(l)).slice(0, 200),
+      visaMilestones: normalizeVisaMilestones(meta.visaMilestones),
+      timeline: (meta.timeline || [])
+        .map((t) => normalizeTimelineEntry(t))
+        .filter((t): t is CaseTimelineEntry => Boolean(t))
+        .slice(0, 200),
+      followUp: normalizeFollowUp(meta.followUp),
+    },
+  };
+}
+
+export function computeCoreReadiness(
+  docs: Array<{ docType: string }>,
+  naDocTypes: string[] = []
+): VaultReadinessSummary {
+  const presentTypes = new Set(docs.map((d) => normalizeDocType(d.docType)));
+  const naSet = new Set(naDocTypes.map((d) => normalizeDocType(d)));
+  const missingCoreTypes: CoreApplicationDocType[] = [];
+  let readyCount = 0;
+  let applicableCount = 0;
+
+  for (const coreType of CORE_APPLICATION_DOC_TYPES) {
+    if (naSet.has(coreType)) continue;
+    applicableCount += 1;
+    if (presentTypes.has(coreType)) {
+      readyCount += 1;
+    } else {
+      missingCoreTypes.push(coreType);
+    }
+  }
+
+  return {
+    readyCount,
+    applicableCount,
+    totalCore: CORE_APPLICATION_DOC_TYPES.length,
+    missingCoreTypes,
+  };
+}
+
+export function getVaultFileSizeBytes(fileUrl?: string | null): number {
+  if (!fileUrl) return 0;
+  try {
+    if (fileUrl.startsWith(STORAGE_PREFIX)) {
+      const key = path.basename(fileUrl.slice(STORAGE_PREFIX.length));
+      const storageRoot = getVaultStorageRoot();
+      const resolved = path.resolve(storageRoot, key);
+      if (resolved.startsWith(storageRoot + path.sep) && fs.existsSync(resolved)) {
+        return fs.statSync(resolved).size;
+      }
+      return 0;
+    }
+    if (fileUrl.startsWith("data:")) {
+      const idx = fileUrl.indexOf("base64,");
+      if (idx !== -1) {
+        const b64 = fileUrl.slice(idx + 7);
+        return Math.floor((b64.length * 3) / 4);
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return 0;
 }
 
 function extensionForMime(mimeType: string, fileName: string): string {

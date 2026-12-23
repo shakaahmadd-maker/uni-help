@@ -17,6 +17,77 @@ export const VAULT_DOC_TYPES = [
 
 export type VaultDocType = (typeof VAULT_DOC_TYPES)[number];
 
+export const CORE_APPLICATION_DOC_TYPES = [
+  "PASSPORT",
+  "MATRIC_SSC",
+  "INTER_HSSC",
+  "TRANSCRIPT",
+  "DEGREE",
+  "IELTS",
+  "CV",
+  "SOP",
+  "LOR",
+  "EXPERIENCE_LETTER",
+] as const;
+
+export type CoreApplicationDocType = (typeof CORE_APPLICATION_DOC_TYPES)[number];
+
+export const APPLICATION_STATUSES = [
+  "Draft",
+  "Ready to Forward",
+  "Forwarded",
+  "Under Review",
+  "Conditional Offer",
+  "Unconditional Offer",
+  "Rejected",
+  "Visa Applied",
+] as const;
+
+export type ApplicationStatus = (typeof APPLICATION_STATUSES)[number];
+
+export const CASE_TIMELINE_TAGS = ["General", "Application", "Document", "Visa"] as const;
+export type CaseTimelineTag = (typeof CASE_TIMELINE_TAGS)[number];
+
+export type VisaMilestones = [boolean, boolean, boolean, boolean];
+
+export interface CaseTimelineEntry {
+  id: string;
+  tag: CaseTimelineTag;
+  text: string;
+  createdAt: string;
+  author?: string;
+}
+
+export interface FollowUpReminder {
+  text: string;
+  scheduledAt: string;
+}
+
+export interface ApplicationLogEntry {
+  id: string;
+  university: string;
+  program: string;
+  country?: string;
+  intake?: string;
+  portalType?: string;
+  portalUrl: string;
+  forwardedDate?: string;
+  deadline?: string;
+  appliedAt: string;
+  attachedDocs: string[];
+  missingDocs: string[];
+  notes?: string;
+  counselorName?: string;
+  status: ApplicationStatus | "in_progress" | "submitted" | "offer_received";
+}
+
+export interface VaultReadinessSummary {
+  readyCount: number;
+  applicableCount: number;
+  totalCore: number;
+  missingCoreTypes: CoreApplicationDocType[];
+}
+
 export const VAULT_DOC_TYPE_META: Record<
   VaultDocType,
   { label: string; description: string; acceptedFormats: string }
@@ -212,6 +283,7 @@ export interface StudentVaultDocItem {
   fileName: string;
   mimeType: string;
   fileUrl?: string;
+  fileSizeBytes?: number;
   uploadedBy: "student" | "counselor" | string;
   uploadedAt: string;
 }
@@ -224,6 +296,9 @@ export interface StudentVaultSummary {
   phone?: string | null;
   status: "draft" | "verified";
   docCount: number;
+  readiness?: VaultReadinessSummary;
+  naDocTypes?: VaultDocType[];
+  applicationCount?: number;
   updatedAt: string;
 }
 
@@ -234,6 +309,12 @@ export interface StudentVaultProfileDetail {
   email?: string | null;
   phone?: string | null;
   extractedJson: ExtractedStudentProfile;
+  naDocTypes?: VaultDocType[];
+  applicationLogs?: ApplicationLogEntry[];
+  visaMilestones?: VisaMilestones;
+  timeline?: CaseTimelineEntry[];
+  followUp?: FollowUpReminder | null;
+  readiness?: VaultReadinessSummary;
   status: "draft" | "verified";
   updatedAt: string;
   documents: StudentVaultDocItem[];
@@ -310,6 +391,11 @@ export const vaultApi = {
       phone?: string | null;
       status?: "draft" | "verified";
       extractedJson?: ExtractedStudentProfile;
+      naDocTypes?: VaultDocType[];
+      applicationLogs?: ApplicationLogEntry[];
+      visaMilestones?: VisaMilestones;
+      timeline?: CaseTimelineEntry[];
+      followUp?: FollowUpReminder | null;
     }
   ): Promise<StudentVaultProfileDetail> {
     return apiRequest<StudentVaultProfileDetail>(
@@ -336,6 +422,94 @@ export const vaultApi = {
       {
         method: "POST",
         body: JSON.stringify({ files, ...profileMeta }),
+      }
+    );
+  },
+
+  async updateCounselorDocument(
+    studentId: string,
+    docId: string,
+    updates: { docType?: VaultDocType; fileName?: string }
+  ): Promise<{ document: StudentVaultDocItem; profile: StudentVaultProfileDetail }> {
+    return apiRequest<{ document: StudentVaultDocItem; profile: StudentVaultProfileDetail }>(
+      `/api/admin/vault/${encodeURIComponent(studentId)}/documents/${encodeURIComponent(docId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(updates),
+      }
+    );
+  },
+
+  async addApplicationLog(
+    studentId: string,
+    entry: {
+      university: string;
+      program?: string;
+      country?: string;
+      intake?: string;
+      portalType?: string;
+      portalUrl?: string;
+      forwardedDate?: string;
+      deadline?: string;
+      attachedDocs?: string[];
+      missingDocs?: string[];
+      notes?: string;
+      status?: ApplicationStatus;
+    }
+  ): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(studentId)}/applications`,
+      {
+        method: "POST",
+        body: JSON.stringify(entry),
+      }
+    );
+  },
+
+  async updateApplicationLog(
+    studentId: string,
+    logId: string,
+    patch: Partial<{
+      university: string;
+      program: string;
+      country: string;
+      intake: string;
+      portalType: string;
+      portalUrl: string;
+      forwardedDate: string;
+      deadline: string;
+      notes: string;
+      status: ApplicationStatus;
+    }>
+  ): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(studentId)}/applications/${encodeURIComponent(logId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }
+    );
+  },
+
+  async deleteApplicationLog(
+    studentId: string,
+    logId: string
+  ): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(studentId)}/applications/${encodeURIComponent(logId)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  async addTimelineNote(
+    studentId: string,
+    payload: { tag: CaseTimelineTag; text: string }
+  ): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(studentId)}/timeline`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
       }
     );
   },

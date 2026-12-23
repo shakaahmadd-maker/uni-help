@@ -19,7 +19,7 @@ body {
 .uhc-header {
   background: #1e3a8a;
   color: #ffffff;
-  padding: 14px 16px;
+  padding: 12px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -27,16 +27,16 @@ body {
 
 .uhc-kicker {
   display: block;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: #eab308;
 }
 
 .uhc-header h1 {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .uhc-version {
@@ -49,11 +49,11 @@ body {
 .uhc-update-banner {
   background: #fefce8;
   border-bottom: 1px solid #eab308;
-  padding: 10px 14px;
+  padding: 9px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .uhc-update-banner strong {
@@ -68,9 +68,10 @@ body {
   margin-top: 2px;
 }
 
+/* 4-Tab Bar */
 .uhc-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(4, 1fr);
   background: #ffffff;
   border-bottom: 1px solid #e2e8f0;
 }
@@ -78,12 +79,13 @@ body {
 .uhc-tab {
   border: none;
   background: transparent;
-  padding: 10px 12px;
-  font-size: 12px;
+  padding: 9px 6px;
+  font-size: 11.5px;
   font-weight: 700;
   color: #64748b;
   border-bottom: 2px solid transparent;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .uhc-tab.active {
@@ -92,49 +94,115 @@ body {
   background: #f8fafc;
 }
 
+.uhc-tab-count {
+  font-variant-numeric: tabular-nums;
+  color: #b91c1c;
+  font-size: 10.5px;
+  margin-left: 2px;
+}
+
+/* Sticky Searchable Student Bar */
+.uhc-student-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.uhc-student-search-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.uhc-recent-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.uhc-student-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #334155;
+  padding-top: 2px;
+}
+
+.uhc-meta-text {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .uhc-main {
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .uhc-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+
+.uhc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .uhc-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 
 .uhc-card h2 {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   color: #0f172a;
 }
 
-.uhc-card-warn {
-  border-color: #fca5a5;
-  background: #fffbeb;
+.uhc-notice-card {
+  background: #fefce8;
+  border: 1px solid #eab308;
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
-.uhc-warn-title {
-  color: #991b1b !important;
+.uhc-notice-card strong {
+  display: block;
+  font-size: 12px;
+  color: #1e3a8a;
 }
 
-.uhc-warn-count {
-  font-size: 11px;
-  font-weight: 700;
-  color: #991b1b;
-  font-variant-numeric: tabular-nums;
+.uhc-lang-notice {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1e3a8a;
 }
 
 .uhc-muted {
@@ -142,12 +210,30 @@ body {
   color: #475569;
 }
 
-.uhc-label {
+.uhc-hint {
   font-size: 11px;
+  color: #64748b;
+}
+
+.uhc-warn-text {
+  font-size: 11.5px;
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.uhc-label {
+  font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: #475569;
+}
+
+.uhc-meta-num {
+  font-size: 11px;
+  font-weight: 700;
+  color: #1e3a8a;
+  font-variant-numeric: tabular-nums;
 }
 
 .uhc-input,
@@ -155,12 +241,18 @@ body {
 .uhc-textarea {
   width: 100%;
   border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 12.5px;
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 12px;
   color: #0f172a;
   background: #ffffff;
   font-family: inherit;
+}
+
+.uhc-input-sm,
+.uhc-select-sm {
+  padding: 6px 8px;
+  font-size: 12px;
 }
 
 .uhc-input:focus,
@@ -180,35 +272,52 @@ body {
 
 .uhc-row-gap {
   display: flex;
-  gap: 8px;
+  gap: 7px;
+  align-items: center;
+}
+
+.uhc-flex-1 {
+  flex: 1;
 }
 
 .uhc-actions-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
+.uhc-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: #334155;
+  cursor: pointer;
+}
+
+.uhc-checkbox-row input {
+  accent-color: #1e3a8a;
+}
+
+/* Buttons */
 .uhc-btn-primary,
 .uhc-btn-gold,
 .uhc-btn-outline,
 .uhc-btn-ghost,
 .uhc-btn-gold-sm,
-.uhc-btn-sop {
-  border-radius: 8px;
+.uhc-btn-chip {
+  border-radius: 7px;
   font-weight: 700;
   cursor: pointer;
   text-decoration: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: opacity 0.15s ease;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
 }
 
-.uhc-btn-primary:disabled,
-.uhc-btn-gold:disabled,
-.uhc-btn-sop:disabled {
-  opacity: 0.6;
+button:disabled {
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
@@ -216,15 +325,15 @@ body {
   background: #1e3a8a;
   color: #ffffff;
   border: none;
-  padding: 10px 12px;
-  font-size: 12.5px;
+  padding: 9px 11px;
+  font-size: 12px;
 }
 
 .uhc-btn-gold {
   background: #eab308;
   color: #0f172a;
   border: none;
-  padding: 9px 12px;
+  padding: 8px 11px;
   font-size: 12px;
 }
 
@@ -232,7 +341,7 @@ body {
   background: #eab308;
   color: #0f172a;
   border: none;
-  padding: 6px 10px;
+  padding: 5px 9px;
   font-size: 11px;
   white-space: nowrap;
 }
@@ -240,33 +349,37 @@ body {
 .uhc-btn-outline {
   background: #ffffff;
   color: #1e3a8a;
-  border: 1px solid #1e3a8a;
-  padding: 9px 12px;
-  font-size: 12px;
+  border: 1px solid #cbd5e1;
+  padding: 7px 10px;
+  font-size: 11.5px;
+}
+
+.uhc-btn-outline:hover:not(:disabled) {
+  border-color: #1e3a8a;
+  background: #f8fafc;
 }
 
 .uhc-btn-ghost {
   background: #eff6ff;
   color: #1e3a8a;
   border: 1px solid #bfdbfe;
-  padding: 4px 8px;
+  padding: 5px 9px;
   font-size: 11px;
+  white-space: nowrap;
 }
 
-.uhc-meta {
-  border-top: 1px solid #f1f5f9;
-  padding-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.uhc-meta-line {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
+.uhc-btn-chip {
+  background: #f1f5f9;
   color: #334155;
-  font-variant-numeric: tabular-nums;
+  border: 1px solid #e2e8f0;
+  padding: 3px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.uhc-btn-chip:hover {
+  border-color: #1e3a8a;
+  color: #1e3a8a;
 }
 
 .uhc-link {
@@ -274,43 +387,46 @@ body {
   font-weight: 700;
   color: #1e3a8a;
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .uhc-link:hover {
   text-decoration: underline;
 }
 
+/* Summary Strip */
 .uhc-summary {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
 }
 
 .uhc-summary > div {
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
-  padding: 8px;
+  padding: 7px 4px;
   text-align: center;
 }
 
 .uhc-summary strong {
   display: block;
-  font-size: 16px;
+  font-size: 15px;
   color: #1e3a8a;
   font-variant-numeric: tabular-nums;
 }
 
 .uhc-summary span {
-  font-size: 10.5px;
+  font-size: 10px;
   color: #64748b;
   font-weight: 600;
 }
 
+/* Status Banner */
 .uhc-banner {
-  padding: 9px 12px;
-  border-radius: 8px;
-  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 
@@ -332,44 +448,189 @@ body {
   border: 1px solid #fecaca;
 }
 
-.uhc-missing-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.uhc-missing-item {
-  background: #ffffff;
-  border: 1px solid #fca5a5;
+/* Essay Review Cards */
+.uhc-essay-item {
+  border: 1px solid #e2e8f0;
   border-radius: 8px;
   padding: 10px;
+  background: #f8fafc;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
-.uhc-missing-badge {
-  font-size: 11px;
-  font-weight: 800;
-  color: #b91c1c;
-}
-
-.uhc-missing-slot {
+.uhc-essay-title {
   font-size: 12px;
   font-weight: 700;
   color: #0f172a;
 }
 
-.uhc-missing-reason {
+.uhc-essay-trans {
   font-size: 11px;
-  color: #475569;
+  color: #1e3a8a;
+  font-style: italic;
 }
 
-.uhc-btn-sop {
-  background: #1e3a8a;
-  color: #ffffff;
-  border: none;
-  padding: 6px 10px;
+.uhc-essay-counter {
+  font-size: 10.5px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.uhc-essay-counter.over {
+  color: #b91c1c;
+  font-weight: 700;
+}
+
+.uhc-rewrite-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* 10MB Budget Meter */
+.uhc-meter-track {
+  width: 100%;
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.uhc-meter-fill {
+  height: 100%;
+  background: #16a34a;
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+.uhc-meter-fill.warn {
+  background: #d97706;
+}
+
+.uhc-meter-fill.danger {
+  background: #dc2626;
+}
+
+/* Portal File Slot Item */
+.uhc-slot-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.uhc-slot-item.missing {
+  border-color: #fca5a5;
+  background: #fffbeb;
+}
+
+.uhc-slot-item.attached {
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.uhc-slot-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.uhc-slot-status {
   font-size: 11px;
-  align-self: flex-start;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.uhc-slot-status.ok {
+  color: #15803d;
+}
+
+.uhc-slot-status.miss {
+  color: #b91c1c;
+}
+
+.uhc-slot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Bavarian GPA Calculator */
+.uhc-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+
+.uhc-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.uhc-bav-result {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.uhc-bav-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
+}
+
+.uhc-bav-result strong {
+  font-size: 22px;
+  color: #1e3a8a;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Quick-Copy Mini Profile */
+.uhc-copy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.uhc-copy-row {
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  padding: 7px 9px;
+  background: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.uhc-copy-row:hover {
+  border-color: #1e3a8a;
+  background: #f8fafc;
+}
+
+.uhc-copy-key {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.uhc-copy-val {
+  font-size: 12px;
+  color: #0f172a;
+  word-break: break-word;
 }

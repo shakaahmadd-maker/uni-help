@@ -221,6 +221,10 @@ export interface FormFieldDescriptor {
   type?: string;
   options?: string[];
   required?: boolean;
+  maxLength?: number;
+  isEssay?: boolean;
+  surroundingText?: string;
+  isCustomSelect?: boolean;
 }
 
 export interface FileInputDescriptor {
@@ -230,26 +234,41 @@ export interface FileInputDescriptor {
   id?: string;
   accept?: string;
   required?: boolean;
+  surroundingText?: string;
 }
 
 export interface MissingDocEntry {
   uid: string;
   label: string;
+  englishLabel?: string;
   suggestedDocType: string;
   reason: string;
 }
 
+export interface EssayDraftEntry {
+  uid: string;
+  questionLabel: string;
+  englishTranslation?: string;
+  maxLength?: number;
+  draftText: string;
+  wordCount: number;
+}
+
 export interface FormMapResult {
+  detectedLanguage: string;
   fieldMappings: Array<{
     uid: string;
     value: string;
     confidence: "high" | "medium";
+    englishLabel?: string;
   }>;
+  essayDrafts: EssayDraftEntry[];
   fileMappings: Array<{
     uid: string;
     docId: string;
     fileName: string;
     mimeType: string;
+    fileSizeBytes?: number;
   }>;
   missingDocs: MissingDocEntry[];
 }
@@ -257,9 +276,14 @@ export interface FormMapResult {
 const FORM_MAPPING_SCHEMA = {
   type: "object",
   properties: {
+    detectedLanguage: {
+      type: "string",
+      description: "Primary ISO language code of the portal form (e.g. en, de, it, fr, es).",
+    },
     fieldMappings: {
       type: "array",
-      description: "Mapped values for text, date, email, phone, radio, and select inputs.",
+      description:
+        "Mapped values for structured inputs (text, date, email, phone, radio, checkbox, native select, custom combobox). Do NOT put long open-ended essays/motivation questions here.",
       items: {
         type: "object",
         properties: {
@@ -270,8 +294,34 @@ const FORM_MAPPING_SCHEMA = {
             enum: ["high", "medium"],
             description: "Confidence level for this mapping.",
           },
+          englishLabel: {
+            type: "string",
+            description: "Short English translation of the field label if the portal is non-English.",
+          },
         },
         required: ["uid", "value", "confidence"],
+      },
+    },
+    essayDrafts: {
+      type: "array",
+      description:
+        "Tailored written answers for open-ended portal questions, motivation prompts, research summaries, or visa purpose boxes (isEssay=true or textarea prompts). Returned for counselor review before insertion.",
+      items: {
+        type: "object",
+        properties: {
+          uid: { type: "string", description: "Exact uid of the target textarea/essay field." },
+          questionLabel: { type: "string", description: "Original question or prompt label." },
+          englishTranslation: {
+            type: "string",
+            description: "English translation of the question if the portal is non-English.",
+          },
+          draftText: {
+            type: "string",
+            description:
+              "Authentic, tailored answer grounded strictly in the student's profile, respecting maxLength if provided.",
+          },
+        },
+        required: ["uid", "questionLabel", "draftText"],
       },
     },
     fileMappings: {
@@ -298,6 +348,10 @@ const FORM_MAPPING_SCHEMA = {
         properties: {
           uid: { type: "string", description: "Exact uid of the unmapped file input element." },
           label: { type: "string", description: "Clean human-readable label of the file upload slot." },
+          englishLabel: {
+            type: "string",
+            description: "English translation of the upload slot label if the portal is non-English.",
+          },
           suggestedDocType: {
             type: "string",
             description:
@@ -313,25 +367,31 @@ const FORM_MAPPING_SCHEMA = {
       },
     },
   },
-  required: ["fieldMappings", "fileMappings", "missingDocs"],
+  required: ["detectedLanguage", "fieldMappings", "essayDrafts", "fileMappings", "missingDocs"],
 };
 
 function inferSuggestedDocTypeFromLabel(input: FileInputDescriptor): string {
-  const hay = `${input.label || ""} ${input.name || ""} ${input.id || ""}`.toLowerCase();
-  if (/passport|travel\s*doc|identity\s*card|\bid\b/.test(hay)) return "PASSPORT";
-  if (/\bhssc\b|inter(mediate)?|\bfsc\b|higher\s*secondary|high\s*school|a[\s-]*level|12th/.test(hay))
+  const hay = `${input.label || ""} ${input.name || ""} ${input.id || ""} ${input.surroundingText || ""}`.toLowerCase();
+  if (/passport|reisepass|passaporto|passeport|travel\s*doc|identity\s*card|personalausweis|\bid\b/.test(hay))
+    return "PASSPORT";
+  if (/\bhssc\b|inter(mediate)?|\bfsc\b|higher\s*secondary|high\s*school|hochschulzugangsberechtigung|\bhzb\b|abitur|maturit[aà]|baccalaur[eé]at|a[\s-]*level|12th/.test(hay))
     return "INTER_HSSC";
-  if (/\bssc\b|matric|o[\s-]*level|10th|secondary\s*school/.test(hay)) return "MATRIC_SSC";
-  if (/transcript|grade\s*sheet|mark\s*sheet|academic\s*record/.test(hay)) return "TRANSCRIPT";
-  if (/degree|diploma|bachelor|graduation\s*cert/.test(hay)) return "DEGREE";
-  if (/ielts|toefl|pte|duolingo|english|language\s*prof|testdaf|goethe/.test(hay)) return "IELTS";
+  if (/\bssc\b|matric|o[\s-]*level|10th|secondary\s*school|realschulabschluss/.test(hay))
+    return "MATRIC_SSC";
+  if (/transcript|notenspiegel|leistungsübersicht|grade\s*sheet|mark\s*sheet|relev[eé]\s*de\s*notes|certificato\s*esami|academic\s*record/.test(hay))
+    return "TRANSCRIPT";
+  if (/degree|diploma|urkunde|abschlusszeugnis|laurea|dipl[oô]me|bachelor|graduation\s*cert/.test(hay))
+    return "DEGREE";
+  if (/ielts|toefl|pte|duolingo|english|sprachnachweis|language\s*prof|testdaf|goethe|certificat\s*de\s*langue/.test(hay))
+    return "IELTS";
   if (/\bcv\b|resume|curriculum\s*vitae|lebenslauf/.test(hay)) return "CV";
-  if (/sop|statement\s*of\s*purpose|motivation|lom|personal\s*statement|motivationsschreiben/.test(hay))
+  if (/sop|statement\s*of\s*purpose|motivation|lom|personal\s*statement|motivationsschreiben|lettera\s*di\s*motivazione|lettre\s*de\s*motivation/.test(hay))
     return "SOP";
-  if (/lor|recommendation|reference\s*letter|referee/.test(hay)) return "LOR";
-  if (/experience|employment|work\s*letter|employer\s*cert|arbeitszeugnis/.test(hay))
+  if (/lor|recommendation|reference\s*letter|empfehlungsschreiben|lettera\s*di\s*referenza|lettre\s*de\s*recommandation|referee/.test(hay))
+    return "LOR";
+  if (/experience|employment|work\s*letter|employer\s*cert|arbeitszeugnis|attestation\s*de\s*travail/.test(hay))
     return "EXPERIENCE_LETTER";
-  if (/bank|funding|blocked\s*account|sperrkonto|financial|sponsor/.test(hay))
+  if (/bank|funding|blocked\s*account|sperrkonto|finanzierungsnachweis|financial|sponsor/.test(hay))
     return "BANK_STATEMENT";
   return "OTHER";
 }
@@ -341,18 +401,16 @@ function isClearlyIncompatibleMapping(input: FileInputDescriptor, docType: strin
   if (expected === "OTHER") return false;
   const normalizedDoc = String(docType || "OTHER").toUpperCase();
   if (normalizedDoc === expected) return false;
-  // Allow TRANSCRIPT <-> DEGREE or MATRIC_SSC <-> INTER_HSSC only when the slot asks broadly
   const hay = `${input.label || ""} ${input.name || ""} ${input.id || ""}`.toLowerCase();
   if (
-    (expected === "TRANSCRIPT" && normalizedDoc === "DEGREE" && /degree|diploma/.test(hay)) ||
-    (expected === "DEGREE" && normalizedDoc === "TRANSCRIPT" && /transcript|marks|grades/.test(hay)) ||
+    (expected === "TRANSCRIPT" && normalizedDoc === "DEGREE" && /degree|diploma|urkunde/.test(hay)) ||
+    (expected === "DEGREE" && normalizedDoc === "TRANSCRIPT" && /transcript|marks|grades|noten/.test(hay)) ||
     ((expected === "MATRIC_SSC" || expected === "INTER_HSSC") &&
       (normalizedDoc === "MATRIC_SSC" || normalizedDoc === "INTER_HSSC") &&
-      /high\s*school|secondary\s*school/.test(hay))
+      /high\s*school|secondary\s*school|hzb/.test(hay))
   ) {
     return false;
   }
-  // Never cross-attach completely distinct document classes (e.g. PASSPORT into EXPERIENCE_LETTER)
   if (normalizedDoc !== "OTHER") {
     return true;
   }
@@ -364,14 +422,20 @@ export async function mapFormWithGemini(params: {
   pageTitle?: string;
   programHeading?: string;
   extractedJson: ExtractedStudentProfile;
-  documents: Array<{ id: string; docType: string; fileName: string; mimeType: string }>;
+  documents: Array<{
+    id: string;
+    docType: string;
+    fileName: string;
+    mimeType: string;
+    fileSizeBytes?: number;
+  }>;
   fields: FormFieldDescriptor[];
   fileInputs: FileInputDescriptor[];
 }): Promise<FormMapResult> {
   const ai = getGeminiClient();
   const model = getModelName();
 
-  const prompt = `You are mapping a student's verified admissions profile and vault documents onto an external university/visa application web form.
+  const prompt = `You are mapping a student's verified 48-field Europass/admissions profile and vault documents onto an external international university, scholarship, or embassy/Schengen visa web form (such as uni-assist, Universitaly, DreamApply, Studyinfo.fi, UCAS, Erasmus Mundus, or visa portals).
 
 Page Context:
 - Page URL: ${params.pageUrl}
@@ -390,21 +454,33 @@ ${JSON.stringify(params.fields, null, 2)}
 Target Web File Upload Inputs:
 ${JSON.stringify(params.fileInputs, null, 2)}
 
-Strict Mapping Rules:
-1. Only include entries in fieldMappings when you have a genuine non-empty value from the Student Profile JSON. Never invent or hallucinate missing data.
-2. When a field has "options", choose the closest exact matching option string from "options".
-3. Format dates to match the field's expected type (e.g. YYYY-MM-DD for type="date", or placeholder format).
-4. Use "high" confidence for exact direct matches (e.g. passportNumber -> Passport Number, email -> Email, dob -> Date of Birth) and "medium" for inferred/formatted matches.
-5. For fileMappings, ONLY select documents from the provided "Available Student Vault Documents" array using their exact id, fileName, and mimeType.
-6. NEVER GUESS OR ATTACH AN UNRELATED DOCUMENT: For example, NEVER attach a PASSPORT into an EXPERIENCE_LETTER, SOP, LOR, IELTS, or BANK_STATEMENT slot, and NEVER attach a CV into a TRANSCRIPT slot. If no genuinely matching document exists in the vault for a file input slot, omit that slot from fileMappings and report it in missingDocs with { uid, label, suggestedDocType, reason }.
-7. UNIVERSITY-SPECIFIC SOP / LOM PRIORITY: Inspect Page URL, Document Title, and Visible Program Heading to identify the target university and program. When filling a Motivation Letter / Statement of Purpose (SOP / LOM) slot, ALWAYS prioritize a student document whose fileName or tag references that specific university or program (e.g. "SOP_Frankfurt.pdf" or "LOM_Fulda.pdf") BEFORE falling back to a generic SOP/LOM file. If the student has only an SOP clearly named for a DIFFERENT university (e.g. SOP_Munich.pdf while applying to Fulda) and no generic SOP, report the slot in missingDocs explaining that a university-specific SOP is missing.
-8. Never include a uid that was not present in the input arrays, and never list the same file input uid in both fileMappings and missingDocs.`;
+Strict Mapping & Writing Rules:
+1. MULTI-LANGUAGE PORTAL SUPPORT: Understand German (Vorname, Nachname, Geburtsdatum, Staatsangehörigkeit, Straße, Postleitzahl, Motivationsschreiben, Lebenslauf, Hochschulzugangsberechtigung), Italian (Nome, Cognome, Data di nascita, Cittadinanza, Laurea, Codice Fiscale), French (Prénom, Nom, Date de naissance, Nationalité, Lettre de motivation), Spanish, and English labels seamlessly. Set "detectedLanguage" to the portal's primary ISO code (e.g. "de", "it", "fr", "en"). When the portal is non-English, include a short "englishLabel" or "englishTranslation" so counselors can verify quickly.
+2. STRUCTURED FIELDS -> fieldMappings (Instant Fill):
+   - Only include entries in fieldMappings when you have a genuine non-empty value from the Student Profile JSON. Never invent or hallucinate missing passport numbers, IDs, or dates.
+   - When a field has "options", choose the closest exact matching option string from "options" (including translated dropdown values like "Männlich" for Male on German forms or "Maschio" on Italian forms).
+   - Format dates to match the field's type or placeholder: YYYY-MM-DD for type="date", DD.MM.YYYY for German portals if placeholder indicates it, DD/MM/YYYY for UK/EU text inputs.
+   - If a form splits country calling code and local phone number into two fields, split phone cleanly (e.g. "+92" and "3444245705").
+   - Do NOT put open-ended essay / motivation / study-plan / visa-purpose questions in fieldMappings — put those in essayDrafts!
+3. OPEN-ENDED QUESTIONS & ESSAYS -> essayDrafts (Counselor Review Box):
+   - For any field where isEssay=true OR a textarea/prompt asking a qualitative question (e.g. "Why do you want to study this program?", "Describe your research experience / thesis", "Career goals", "Purpose of travel / study in Germany/Italy", "Additional achievements / scholarship justification"):
+     * Write a tailored, authentic first-person answer strictly grounded in the Student Profile JSON (degrees, CGPA, thesisTitle, publications, workExperience, skills, awards, volunteering, certifications).
+     * Never invent fictional employers, papers, or grades.
+     * Respect maxLength strictly if provided (leave a small buffer so it never gets truncated).
+     * Write the answer in the language requested by the prompt (default English unless the portal explicitly asks for German/Italian/French).
+     * Never place the same uid in both fieldMappings and essayDrafts.
+4. DOCUMENT MATCHING -> fileMappings & missingDocs:
+   - ONLY select documents from "Available Student Vault Documents" using their exact id, fileName, and mimeType.
+   - NEVER attach an unrelated document (e.g. never attach PASSPORT into SOP/LOR/EXPERIENCE_LETTER/IELTS/BANK_STATEMENT, and never attach CV into TRANSCRIPT).
+   - UNIVERSITY-SPECIFIC SOP PRIORITY: Inspect Page URL, Document Title, and Program Heading. For SOP/Motivation Letter slots, prioritize a document whose fileName matches that target university/program (e.g. "SOP_Frankfurt.pdf") before falling back to a generic SOP. If only an SOP for a DIFFERENT university exists, report the slot in missingDocs.
+   - Every unmapped file input MUST appear in missingDocs (never in both fileMappings and missingDocs).
+5. Never return any uid that was not in the input arrays.`;
 
   const interaction = await withRetry(() =>
     ai.interactions.create({
       model,
       system_instruction:
-        "You are a precision form-autofill mapping engine for university admissions portals. Never guess unrelated file attachments; flag missing documents clearly in missingDocs. Output strictly valid JSON matching the provided schema.",
+        "You are a precision multilingual admissions & visa form-autofill and essay-drafting engine for Uni Help Consultants. Separate structured form entries (fieldMappings) from open-ended written prompts (essayDrafts). Never guess unrelated file attachments. Output strictly valid JSON matching the provided schema.",
       input: prompt,
       store: false,
       response_format: {
@@ -427,10 +503,48 @@ Strict Mapping Rules:
     throw new Error("Gemini returned invalid JSON while mapping form fields.");
   }
 
-  // Strictly validate returned UIDs and docIds against actual inputs & student documents
-  const validFieldUids = new Set((params.fields || []).map((f) => f.uid));
+  const fieldByUid = new Map((params.fields || []).map((f) => [f.uid, f]));
   const fileInputByUid = new Map((params.fileInputs || []).map((f) => [f.uid, f]));
   const docById = new Map(params.documents.map((d) => [d.id, d]));
+
+  const essayUids = new Set<string>();
+  const essayDrafts: EssayDraftEntry[] = [];
+
+  if (Array.isArray(parsed.essayDrafts)) {
+    for (const item of parsed.essayDrafts) {
+      if (
+        !item ||
+        typeof item.uid !== "string" ||
+        !fieldByUid.has(item.uid) ||
+        essayUids.has(item.uid) ||
+        typeof item.draftText !== "string" ||
+        !item.draftText.trim()
+      ) {
+        continue;
+      }
+      const fieldDesc = fieldByUid.get(item.uid)!;
+      let text = item.draftText.trim();
+      if (fieldDesc.maxLength && fieldDesc.maxLength > 20 && text.length > fieldDesc.maxLength) {
+        text = text.slice(0, fieldDesc.maxLength).trim();
+      }
+      essayUids.add(item.uid);
+      essayDrafts.push({
+        uid: item.uid,
+        questionLabel:
+          (typeof item.questionLabel === "string" && item.questionLabel.trim()) ||
+          fieldDesc.label ||
+          fieldDesc.placeholder ||
+          "Portal Essay Question",
+        englishTranslation:
+          typeof item.englishTranslation === "string" && item.englishTranslation.trim()
+            ? item.englishTranslation.trim()
+            : undefined,
+        maxLength: fieldDesc.maxLength,
+        draftText: text,
+        wordCount: text.split(/\s+/).filter(Boolean).length,
+      });
+    }
+  }
 
   const fieldMappings = Array.isArray(parsed.fieldMappings)
     ? parsed.fieldMappings
@@ -438,7 +552,8 @@ Strict Mapping Rules:
           (m: any) =>
             m &&
             typeof m.uid === "string" &&
-            validFieldUids.has(m.uid) &&
+            fieldByUid.has(m.uid) &&
+            !essayUids.has(m.uid) &&
             typeof m.value === "string" &&
             m.value.trim().length > 0
         )
@@ -446,6 +561,9 @@ Strict Mapping Rules:
           uid: m.uid,
           value: m.value.trim(),
           confidence: (m.confidence === "medium" ? "medium" : "high") as "high" | "medium",
+          ...(typeof m.englishLabel === "string" && m.englishLabel.trim()
+            ? { englishLabel: m.englishLabel.trim() }
+            : {}),
         }))
     : [];
 
@@ -468,7 +586,6 @@ Strict Mapping Rules:
       const inputDesc = fileInputByUid.get(m.uid)!;
       const actualDoc = docById.get(m.docId)!;
 
-      // Hard safety guard: never allow an unrelated docType into a clearly mismatched slot
       if (isClearlyIncompatibleMapping(inputDesc, actualDoc.docType)) {
         const expected = inferSuggestedDocTypeFromLabel(inputDesc);
         rejectedMismatchReasons.set(
@@ -484,6 +601,7 @@ Strict Mapping Rules:
         docId: actualDoc.id,
         fileName: actualDoc.fileName,
         mimeType: actualDoc.mimeType,
+        fileSizeBytes: actualDoc.fileSizeBytes || 0,
       });
     }
   }
@@ -517,13 +635,15 @@ Strict Mapping Rules:
       missingByUid.set(item.uid, {
         uid: item.uid,
         label,
+        ...(typeof item.englishLabel === "string" && item.englishLabel.trim()
+          ? { englishLabel: item.englishLabel.trim() }
+          : {}),
         suggestedDocType,
         reason,
       });
     }
   }
 
-  // Ensure every unmapped file input slot is surfaced in missingDocs so counselors never miss a slot
   for (const inputDesc of params.fileInputs || []) {
     if (mappedFileUids.has(inputDesc.uid) || missingByUid.has(inputDesc.uid)) {
       continue;
@@ -541,9 +661,143 @@ Strict Mapping Rules:
   }
 
   return {
+    detectedLanguage:
+      typeof parsed.detectedLanguage === "string" && parsed.detectedLanguage.trim()
+        ? parsed.detectedLanguage.trim().toLowerCase().slice(0, 10)
+        : "en",
     fieldMappings,
+    essayDrafts,
     fileMappings,
     missingDocs: Array.from(missingByUid.values()),
+  };
+}
+
+// ==========================================
+// SINGLE-QUESTION / REWRITE GEMINI ANSWER WRITER
+// ==========================================
+export type AnswerQuestionMode = "default" | "shorten" | "formal" | "research" | "regenerate";
+
+export interface AnswerQuestionResult {
+  answerText: string;
+  englishTranslation?: string;
+  wordCount: number;
+  charCount: number;
+}
+
+const ANSWER_QUESTION_SCHEMA = {
+  type: "object",
+  properties: {
+    englishTranslation: {
+      type: "string",
+      description: "English translation of the portal question if it was written in a non-English language.",
+    },
+    answerText: {
+      type: "string",
+      description: "The tailored, publication-ready answer to insert into the portal input box.",
+    },
+  },
+  required: ["answerText"],
+};
+
+export async function answerPortalQuestionWithGemini(params: {
+  extractedJson: ExtractedStudentProfile;
+  fullName: string;
+  questionLabel: string;
+  surroundingText?: string;
+  pageUrl?: string;
+  pageTitle?: string;
+  programHeading?: string;
+  maxLength?: number;
+  currentDraft?: string;
+  mode?: AnswerQuestionMode;
+  customInstruction?: string;
+}): Promise<AnswerQuestionResult> {
+  const ai = getGeminiClient();
+  const model = getModelName();
+  const mode: AnswerQuestionMode = params.mode || "default";
+
+  const modeDirectives: Record<AnswerQuestionMode, string> = {
+    default:
+      "Write a clear, authentic, well-structured first-person response tailored to this university/visa/scholarship prompt.",
+    shorten:
+      "Significantly tighten and shorten the previous draft (roughly 35–45% shorter) while keeping the strongest verified academic/career facts intact.",
+    formal:
+      "Rewrite the response in polished, formal European academic / embassy admissions tone with crisp transitions and strong clarity.",
+    research:
+      "Emphasize the student's academic foundation, thesis, research interests, publications, lab/technical skills, and scholarly fit.",
+    regenerate:
+      "Write a fresh, distinct alternative angle answering this prompt from the student's verified background.",
+  };
+
+  const limitRule =
+    params.maxLength && params.maxLength > 20
+      ? `STRICT CHARACTER LIMIT: Maximum ${params.maxLength} characters (aim for ${Math.max(
+          40,
+          Math.floor(params.maxLength * 0.88)
+        )} characters or fewer so it never overflows the portal box).`
+      : "Keep length concise and appropriate to the portal prompt (typically 80–220 words for standard portal essay boxes, or 1–3 crisp sentences for short-answer boxes).";
+
+  const prompt = `Write or refine a response for a single international admissions, scholarship, or visa portal question using ONLY verified details from the student's profile.
+
+Portal Context:
+- Page URL: ${params.pageUrl || "(not provided)"}
+- Page Title: ${params.pageTitle || "(not provided)"}
+- Program / Heading: ${params.programHeading || "(not provided)"}
+- Question / Field Label: ${params.questionLabel}
+- Nearby Instructions / Context: ${params.surroundingText || "(none)"}
+- Mode: ${mode} — ${modeDirectives[mode]}
+- ${limitRule}
+${params.currentDraft ? `- Current Draft to Refine:\n${params.currentDraft}` : ""}
+${params.customInstruction ? `- Additional Counselor Note: ${params.customInstruction}` : ""}
+
+Verified Student Profile JSON (${params.fullName || params.extractedJson.fullName || "Applicant"}):
+${JSON.stringify(params.extractedJson, null, 2)}
+
+Rules:
+1. Ground every fact (degrees, university, CGPA, thesisTitle, publications, workExperience, awards, certifications, volunteering, language scores, skills) strictly in the Student Profile JSON. Never invent fictional grades, employers, or papers.
+2. If the question is in German, Italian, French, or another foreign language, include an English translation in "englishTranslation" and write the answer in English unless the prompt explicitly instructs replying in that local language.
+3. Return clean plain text ready to paste directly into a web form input (no markdown headings or bullet asterisks unless appropriate).`;
+
+  const interaction = await withRetry(() =>
+    ai.interactions.create({
+      model,
+      system_instruction:
+        "You are an expert international university admissions and visa counselor writing authentic, tailored form responses grounded strictly in verified student profiles. Output valid JSON matching the schema.",
+      input: prompt,
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: ANSWER_QUESTION_SCHEMA,
+      },
+    })
+  );
+
+  const rawJson = interaction.output_text?.trim();
+  if (!rawJson) {
+    throw new Error("Gemini returned an empty response while writing the answer.");
+  }
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("Gemini returned invalid JSON while writing the answer.");
+  }
+
+  let answerText = String(parsed.answerText || "").trim();
+  if (params.maxLength && params.maxLength > 20 && answerText.length > params.maxLength) {
+    answerText = answerText.slice(0, params.maxLength).trim();
+  }
+
+  return {
+    answerText,
+    englishTranslation:
+      typeof parsed.englishTranslation === "string" && parsed.englishTranslation.trim()
+        ? parsed.englishTranslation.trim()
+        : undefined,
+    wordCount: answerText ? answerText.split(/\s+/).filter(Boolean).length : 0,
+    charCount: answerText.length,
   };
 }
 

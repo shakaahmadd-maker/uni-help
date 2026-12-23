@@ -23,7 +23,7 @@ import {
   Upload,
 } from "lucide-react";
 import { authApi } from "../api/auth";
-import { getAuthToken } from "../api/client";
+import { getApiBase, getAuthToken } from "../api/client";
 import {
   ExtensionApiTokenItem,
   ExtensionReleaseItem,
@@ -36,19 +36,33 @@ interface ExtensionSettingsPageProps {
   onNavigate: (path: string) => void;
 }
 
-const CANONICAL_API_BASE_URL = "https://unihelpconsultants.com";
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
+const BUILTIN_EXTENSION_VERSION = "2.0.0";
+
+function getActiveApiBaseUrl(): string {
+  const configured = getApiBase();
+  if (configured) return configured;
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin.replace(/\/$/, "");
+  }
+  return "https://api.unihelpconsultants.com";
+}
+
+function buildOneClickSyncCode(apiBaseUrl: string, token: string): string {
+  const payload = JSON.stringify({ apiBaseUrl: apiBaseUrl.replace(/\/$/, ""), token });
+  return `uhc_sync_${btoa(payload)}`;
+}
 
 const EXTENSION_ENDPOINTS = [
   {
     method: "GET",
     path: "/api/extension/students",
-    purpose: "Lists student vault profiles with document counts plus latestExtensionVersion for update checks.",
+    purpose: "Lists student vault profiles with core readiness counts plus latestExtensionVersion.",
   },
   {
     method: "GET",
     path: "/api/extension/students/:id",
-    purpose: "Returns the verified comprehensive Europass/admissions extracted profile JSON and uploaded document list.",
+    purpose: "Returns the verified 48-field Europass/admissions profile, readiness, logs, and document sizes.",
   },
   {
     method: "GET",
@@ -58,7 +72,22 @@ const EXTENSION_ENDPOINTS = [
   {
     method: "POST",
     path: "/api/extension/map-form",
-    purpose: "Maps scraped form inputs, prioritizes university-specific SOPs, and flags missingDocs via Gemini.",
+    purpose: "Maps foreign & English form inputs, separates open-ended essays for review, and matches Vault files.",
+  },
+  {
+    method: "POST",
+    path: "/api/extension/answer-question",
+    purpose: "Writes or rewrites (shorten, formal, research, regenerate) a tailored answer for any single textbox.",
+  },
+  {
+    method: "POST",
+    path: "/api/extension/students/:id/documents",
+    purpose: "Uploads a missing PDF or generated SOP PDF directly from the Side Panel into the Student Vault.",
+  },
+  {
+    method: "POST",
+    path: "/api/extension/students/:id/applications",
+    purpose: "Logs a submitted or in-progress university/visa application into the Student Vault history.",
   },
   {
     method: "POST",
@@ -154,6 +183,7 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
 
   const canManageReleases = isAdminRole(userRole);
   const latestRelease = releases.find((r) => r.isLatest) || releases[0] || null;
+  const activeApiBaseUrl = getActiveApiBaseUrl();
 
   const copyToClipboard = async (text: string, key: string) => {
     try {
@@ -425,7 +455,7 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
 
   const handleDownloadDocTypesJson = () => {
     const payload = {
-      apiBaseUrl: CANONICAL_API_BASE_URL,
+      apiBaseUrl: activeApiBaseUrl,
       generatedAt: new Date().toISOString(),
       supportedDocTypes: VAULT_DOC_TYPES.map((code) => ({
         docType: code,
@@ -574,7 +604,7 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
               <div>
                 <span className="text-blue-200">Latest Extension: </span>
                 <strong className="text-white">
-                  {latestRelease ? `v${latestRelease.version}` : "None published"}
+                  {latestRelease ? `v${latestRelease.version}` : `v${BUILTIN_EXTENSION_VERSION} (Built-in)`}
                 </strong>
               </div>
               <div>
@@ -700,11 +730,11 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
                         Built-In Counselor Extension Ready
                       </p>
                       <span className="inline-block bg-[#1E3A8A] text-white font-mono text-[11px] font-bold px-2 py-0.5 rounded">
-                        v1.0.0
+                        v{BUILTIN_EXTENSION_VERSION}
                       </span>
                     </div>
                     <p className="text-xs text-slate-600 mt-1">
-                      Download the ready-to-install Chrome extension package right now, unzip it, load it in Chrome, and connect it using the API Base URL &amp; Bearer token below. Admins can also publish newer custom <code className="font-mono">.zip</code> updates on the right.
+                      Includes Gemini Essay Review Desk, Right-Click Ask Gemini, 10 MB Portal Upload Meter, Manual Slot Picker &amp; Direct Vault Upload, Draft SOP to PDF, Bavarian GPA Converter, Foreign-Language Portal Support, Multi-Frame/Shadow DOM scanning, and 1-Click Sync Code pairing.
                     </p>
                   </div>
                 </div>
@@ -715,7 +745,7 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
                     className="px-5 py-2.5 bg-[#EAB308] hover:bg-amber-400 text-slate-950 text-sm font-bold rounded-lg transition inline-flex items-center gap-2"
                   >
                     <Download className="h-4 w-4" />
-                    <span>Download Extension (.zip) — v1.0.0</span>
+                    <span>Download Extension (.zip) — v{BUILTIN_EXTENSION_VERSION}</span>
                   </a>
                   <button
                     type="button"
@@ -1021,6 +1051,28 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
               </code>
               <button
                 type="button"
+                onClick={() =>
+                  copyToClipboard(
+                    buildOneClickSyncCode(activeApiBaseUrl, newlyGeneratedToken.token),
+                    "new-sync-code"
+                  )
+                }
+                className="px-4 py-2.5 bg-[#EAB308] hover:bg-amber-400 text-slate-950 text-xs font-bold rounded-lg transition inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {copiedKey === "new-sync-code" ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Sync Code Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy 1-Click Sync Code</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={() => copyToClipboard(newlyGeneratedToken.token, "new-token")}
                 className="px-4 py-2.5 bg-[#1E3A8A] hover:bg-blue-900 text-white text-xs font-semibold rounded-lg transition inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
               >
@@ -1032,11 +1084,14 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
                 ) : (
                   <>
                     <Copy className="h-3.5 w-3.5" />
-                    <span>Copy Bearer Token</span>
+                    <span>Copy Token Only</span>
                   </>
                 )}
               </button>
             </div>
+            <p className="text-[11px] text-amber-900">
+              <strong>Fastest setup:</strong> Click <strong>Copy 1-Click Sync Code</strong> and paste it into the <strong>Connect</strong> tab of the Chrome Extension to configure both your API Base URL (<code className="font-mono">{activeApiBaseUrl}</code>) and Bearer token automatically.
+            </p>
           </div>
         )}
 
@@ -1049,21 +1104,21 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
                 <span>Extension API Connection</span>
               </h2>
               <p className="text-xs text-slate-600 mt-1">
-                Paste the API Base URL and a counselor Bearer token into Tab 1 of the UniHelp AutoFill AI Side Panel.
+                Auto-detected live API Base URL for this environment. Paste a 1-Click Sync Code or enter the URL and Bearer token in the Chrome Extension Connect tab.
               </p>
             </div>
 
             <div className="space-y-2">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
-                API Base URL
+                Active API Base URL
               </label>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <code className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-sm font-mono font-semibold text-[#1E3A8A] select-all">
-                  {CANONICAL_API_BASE_URL}
+                <code className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-sm font-mono font-semibold text-[#1E3A8A] select-all break-all">
+                  {activeApiBaseUrl}
                 </code>
                 <button
                   type="button"
-                  onClick={() => copyToClipboard(CANONICAL_API_BASE_URL, "api-base-url")}
+                  onClick={() => copyToClipboard(activeApiBaseUrl, "api-base-url")}
                   className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
                 >
                   {copiedKey === "api-base-url" ? (
@@ -1082,7 +1137,7 @@ export default function ExtensionSettingsPage({ onNavigate }: ExtensionSettingsP
               <p className="text-xs text-slate-500">
                 All <code className="font-mono text-slate-700">/api/extension/*</code> routes allow{" "}
                 <code className="font-mono text-slate-700">chrome-extension://*</code> origins and require{" "}
-                <code className="font-mono text-slate-700">Authorization: Bearer &lt;token&gt;</code>. If your Dokploy reverse proxy routes API traffic through a dedicated API host, use{" "}
+                <code className="font-mono text-slate-700">Authorization: Bearer &lt;token&gt;</code>. On production, API requests route to{" "}
                 <code className="font-mono text-slate-700">https://api.unihelpconsultants.com</code>.
               </p>
             </div>

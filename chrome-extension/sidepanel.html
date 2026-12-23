@@ -12,10 +12,10 @@
         <span class="uhc-kicker">UNI HELP CONSULTANTS</span>
         <h1>AutoFill AI &amp; Vault</h1>
       </div>
-      <span id="ext-version-label" class="uhc-version">v1.0.0</span>
+      <span id="ext-version-label" class="uhc-version">v2.0.0</span>
     </header>
 
-    <!-- Update Available Banner (populated via latestExtensionVersion from GET /api/extension/students) -->
+    <!-- Update Available Banner -->
     <div id="update-banner" class="uhc-update-banner hidden">
       <div>
         <strong id="update-banner-title">Update available</strong>
@@ -26,34 +26,289 @@
       </a>
     </div>
 
-    <!-- Navigation Tabs -->
+    <!-- 4 Single-Line Navigation Tabs -->
     <nav class="uhc-tabs" role="tablist">
-      <button id="tab-btn-connect" class="uhc-tab" data-tab="connect" type="button">
-        1. Connect
-      </button>
       <button id="tab-btn-autofill" class="uhc-tab active" data-tab="autofill" type="button">
-        2. AutoFill
+        AutoFill
+      </button>
+      <button id="tab-btn-docs" class="uhc-tab" data-tab="docs" type="button">
+        Docs <span id="tab-docs-count" class="uhc-tab-count hidden">0</span>
+      </button>
+      <button id="tab-btn-tools" class="uhc-tab" data-tab="tools" type="button">
+        Tools
+      </button>
+      <button id="tab-btn-connect" class="uhc-tab" data-tab="connect" type="button">
+        Connect
       </button>
     </nav>
+
+    <!-- Sticky Searchable Student Bar (shown on AutoFill / Docs / Tools) -->
+    <section id="sticky-student-bar" class="uhc-student-bar">
+      <div class="uhc-student-search-row">
+        <input
+          id="student-search-input"
+          type="search"
+          class="uhc-input uhc-input-sm"
+          placeholder="Search student by name, email, or passport..."
+          autocomplete="off"
+        />
+        <button id="refresh-student-btn" type="button" class="uhc-btn-ghost" title="Refresh student profile and Vault PDFs">
+          Refresh
+        </button>
+      </div>
+
+      <select id="student-select" class="uhc-select uhc-select-sm">
+        <option value="">Select a student...</option>
+      </select>
+
+      <div id="recent-students-row" class="uhc-recent-row hidden"></div>
+
+      <div id="student-meta" class="uhc-student-meta hidden">
+        <span id="student-meta-summary" class="uhc-meta-text">—</span>
+        <a id="open-vault-link" href="#" target="_blank" rel="noopener noreferrer" class="uhc-link">
+          Open Vault →
+        </a>
+      </div>
+    </section>
 
     <main class="uhc-main">
       <div id="status-banner" class="uhc-banner hidden"></div>
 
-      <!-- TAB 1: CONNECT -->
-      <section id="tab-connect" class="uhc-panel hidden">
+      <!-- Multi-Step Wizard Notification -->
+      <div id="wizard-notice" class="uhc-notice-card hidden">
+        <div>
+          <strong>New portal step detected</strong>
+          <p id="wizard-notice-text" class="uhc-muted">New form fields appeared on this page.</p>
+        </div>
+        <button id="wizard-rescan-btn" type="button" class="uhc-btn-gold-sm">Scan Step</button>
+      </div>
+
+      <!-- Foreign-Language Portal Notice -->
+      <div id="lang-notice" class="uhc-lang-notice hidden"></div>
+
+      <!-- TAB 1: AUTOFILL & ESSAY REVIEW DESK -->
+      <section id="tab-autofill" class="uhc-panel">
         <div class="uhc-card">
-          <h2>Extension API Settings</h2>
+          <div class="uhc-actions-stack">
+            <button id="autofill-all-btn" type="button" class="uhc-btn-primary">
+              Scan &amp; AutoFill Page
+            </button>
+            <div class="uhc-row-gap">
+              <button id="undo-autofill-btn" type="button" class="uhc-btn-outline uhc-flex-1" disabled>
+                Undo AutoFill
+              </button>
+              <button id="toggle-log-app-btn" type="button" class="uhc-btn-ghost uhc-flex-1">
+                Log Application
+              </button>
+            </div>
+          </div>
+
+          <label class="uhc-checkbox-row">
+            <input id="protect-edited-checkbox" type="checkbox" checked />
+            <span>Protect manually edited &amp; filled fields</span>
+          </label>
+          <p class="uhc-hint">
+            Tip: Right-click any textbox on a portal and choose <strong>UniHelp: Ask Gemini to Answer This Box</strong>.
+          </p>
+        </div>
+
+        <!-- Last Run Summary -->
+        <div id="run-summary" class="uhc-summary hidden">
+          <div><strong id="sum-fields">0</strong><span>Filled</span></div>
+          <div><strong id="sum-files">0</strong><span>Attached</span></div>
+          <div><strong id="sum-essays">0</strong><span>Essays</span></div>
+          <div><strong id="sum-missing">0</strong><span>Missing</span></div>
+        </div>
+
+        <!-- Quick Log Application Drawer -->
+        <div id="log-app-card" class="uhc-card hidden">
+          <div class="uhc-row-between">
+            <h2>Log Application to Student Vault</h2>
+            <button id="close-log-app-btn" type="button" class="uhc-btn-ghost">Close</button>
+          </div>
+          <label class="uhc-label" for="log-university-input">University / Portal</label>
+          <input id="log-university-input" type="text" class="uhc-input" placeholder="e.g. TU Munich (uni-assist)" />
+
+          <label class="uhc-label" for="log-program-input">Program / Visa Category</label>
+          <input id="log-program-input" type="text" class="uhc-input" placeholder="e.g. MSc Data Engineering" />
+
+          <label class="uhc-label" for="log-status-select">Status</label>
+          <select id="log-status-select" class="uhc-select">
+            <option value="submitted">Submitted</option>
+            <option value="in_progress">In Progress</option>
+            <option value="offer_received">Offer Received</option>
+          </select>
+
+          <label class="uhc-label" for="log-notes-input">Counselor Notes (optional)</label>
+          <input id="log-notes-input" type="text" class="uhc-input" placeholder="Reference ID or deadline note..." />
+
+          <button id="submit-log-app-btn" type="button" class="uhc-btn-primary">
+            Save to Application History
+          </button>
+        </div>
+
+        <!-- Essay Review Desk -->
+        <div id="essay-desk-card" class="uhc-card hidden">
+          <div class="uhc-row-between">
+            <h2>Essay Review Desk</h2>
+            <span id="essay-desk-count" class="uhc-meta-num">0 ready</span>
+          </div>
           <p class="uhc-muted">
-            Generate your counselor Bearer token in <strong>/admin/extension-settings</strong> and paste it below.
+            Review, edit, or rewrite Gemini's answers before inserting them into the portal.
+          </p>
+          <div id="essay-desk-list" class="uhc-stack"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: DOCS, 10MB METER & SOP PDF -->
+      <section id="tab-docs" class="uhc-panel hidden">
+        <!-- 10 MB Upload Budget Meter -->
+        <div class="uhc-card">
+          <div class="uhc-row-between">
+            <h2>Portal Upload Size Meter</h2>
+            <span id="size-meter-label" class="uhc-meta-num">0.00 / 10.00 MB</span>
+          </div>
+          <div class="uhc-meter-track">
+            <div id="size-meter-fill" class="uhc-meter-fill" style="width: 0%"></div>
+          </div>
+          <p id="size-meter-hint" class="uhc-muted">
+            Tracks cumulative attached files against common 10 MB limits (uni-assist &amp; embassy portals).
+          </p>
+          <div id="format-warnings-box" class="uhc-warn-text hidden"></div>
+        </div>
+
+        <div class="uhc-row-gap">
+          <button id="attach-docs-only-btn" type="button" class="uhc-btn-gold uhc-flex-1">
+            Auto-Attach Empty Slots
+          </button>
+          <button id="scan-slots-only-btn" type="button" class="uhc-btn-outline">
+            Scan Slots
+          </button>
+        </div>
+
+        <!-- Detected Portal File Slots -->
+        <div class="uhc-card">
+          <div class="uhc-row-between">
+            <h2>Portal File Upload Slots</h2>
+            <span id="slots-count-label" class="uhc-meta-num">0 detected</span>
+          </div>
+          <p id="slots-empty-hint" class="uhc-muted">
+            Run <strong>Scan &amp; AutoFill Page</strong> or <strong>Scan Slots</strong> on a portal upload screen to inspect slots, attach manually, or upload missing files directly into the Student Vault.
+          </p>
+          <div id="file-slots-list" class="uhc-stack"></div>
+        </div>
+
+        <!-- Draft SOP -> Save as Clean PDF & Attach Drawer -->
+        <div id="sop-draft-card" class="uhc-card hidden">
+          <div class="uhc-row-between">
+            <h2 id="sop-draft-title">Draft Statement of Purpose</h2>
+            <button id="close-sop-btn" type="button" class="uhc-btn-ghost">Close</button>
+          </div>
+          <p id="sop-draft-meta" class="uhc-muted"></p>
+          <label class="uhc-label" for="sop-filename-input">PDF Filename</label>
+          <input id="sop-filename-input" type="text" class="uhc-input" value="SOP_University.pdf" />
+
+          <textarea id="sop-draft-textarea" class="uhc-textarea" rows="10"></textarea>
+
+          <button id="save-attach-sop-pdf-btn" type="button" class="uhc-btn-primary">
+            Save as Clean PDF to Vault &amp; Attach
+          </button>
+          <div class="uhc-row-gap">
+            <button id="download-sop-pdf-btn" type="button" class="uhc-btn-outline uhc-flex-1">
+              Download .pdf
+            </button>
+            <button id="copy-sop-btn" type="button" class="uhc-btn-ghost uhc-flex-1">
+              Copy Text
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: TOOLS (BAVARIAN GPA & QUICK-COPY MINI PROFILE) -->
+      <section id="tab-tools" class="uhc-panel hidden">
+        <!-- Bavarian Formula Calculator -->
+        <div class="uhc-card">
+          <div class="uhc-row-between">
+            <h2>German Grade (Bavarian Formula)</h2>
+            <button id="copy-bavarian-btn" type="button" class="uhc-btn-ghost">Copy</button>
+          </div>
+          <p class="uhc-muted">
+            Converts student CGPA / percentage into the German 1.0–4.0 scale used on uni-assist and German universities.
           </p>
 
+          <div class="uhc-grid-3">
+            <div>
+              <label class="uhc-label" for="bav-nd">Student (Nd)</label>
+              <input id="bav-nd" type="number" step="0.01" class="uhc-input" placeholder="3.66" />
+            </div>
+            <div>
+              <label class="uhc-label" for="bav-nmax">Max (Nmax)</label>
+              <input id="bav-nmax" type="number" step="0.01" class="uhc-input" value="4.0" />
+            </div>
+            <div>
+              <label class="uhc-label" for="bav-nmin">Pass (Nmin)</label>
+              <input id="bav-nmin" type="number" step="0.01" class="uhc-input" value="2.0" />
+            </div>
+          </div>
+
+          <div class="uhc-preset-row">
+            <button type="button" class="uhc-btn-chip" data-nmax="4.0" data-nmin="2.0">4.0 / Pass 2.0</button>
+            <button type="button" class="uhc-btn-chip" data-nmax="100" data-nmin="50">100% / Pass 50%</button>
+            <button type="button" class="uhc-btn-chip" data-nmax="100" data-nmin="40">100% / Pass 40%</button>
+          </div>
+
+          <div class="uhc-bav-result">
+            <span class="uhc-bav-label">German Grade</span>
+            <strong id="bav-grade-output">—</strong>
+            <span id="bav-grade-desc" class="uhc-muted">Enter student CGPA or select a student</span>
+          </div>
+        </div>
+
+        <!-- Searchable 48-Field Quick-Copy Mini Profile -->
+        <div class="uhc-card">
+          <div class="uhc-row-between">
+            <h2>Quick-Copy Student Profile</h2>
+            <span id="profile-fields-count" class="uhc-meta-num">0 fields</span>
+          </div>
+          <input
+            id="profile-search-input"
+            type="search"
+            class="uhc-input"
+            placeholder="Search passport, thesis, IELTS, CGPA, address..."
+          />
+          <div id="quick-copy-list" class="uhc-copy-list">
+            <p class="uhc-muted">Select a student to view and copy any field in 1 click.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: CONNECT & 1-CLICK SYNC PAIRING -->
+      <section id="tab-connect" class="uhc-panel hidden">
+        <div class="uhc-card">
+          <h2>1-Click Sync Code Pairing</h2>
+          <p class="uhc-muted">
+            Copy your Sync Code from <strong>Admin → Extension &amp; API Settings</strong> and paste it here to configure URL and token automatically.
+          </p>
+          <textarea
+            id="sync-code-input"
+            class="uhc-textarea"
+            rows="3"
+            placeholder="Paste uhc_sync_... code here"
+          ></textarea>
+          <button id="apply-sync-code-btn" type="button" class="uhc-btn-gold">
+            Apply Sync Code &amp; Connect
+          </button>
+        </div>
+
+        <div class="uhc-card">
+          <h2>Manual Connection Settings</h2>
           <label class="uhc-label" for="api-base-url">API Base URL</label>
           <input
             id="api-base-url"
             type="url"
             class="uhc-input"
-            placeholder="https://unihelpconsultants.com"
-            value="https://unihelpconsultants.com"
+            placeholder="https://api.unihelpconsultants.com"
+            value="https://api.unihelpconsultants.com"
           />
 
           <label class="uhc-label" for="api-token">Counselor Bearer Token</label>
@@ -69,76 +324,9 @@
           </button>
         </div>
       </section>
-
-      <!-- TAB 2: AUTOFILL -->
-      <section id="tab-autofill" class="uhc-panel">
-        <div class="uhc-card">
-          <div class="uhc-row-between">
-            <label class="uhc-label" for="student-select">Active Student Vault</label>
-            <button id="refresh-student-btn" type="button" class="uhc-btn-ghost" title="Re-fetch student profile & newly uploaded vault PDFs">
-              Refresh Student
-            </button>
-          </div>
-
-          <select id="student-select" class="uhc-select">
-            <option value="">Select a student...</option>
-          </select>
-
-          <div id="student-meta" class="uhc-meta hidden">
-            <div class="uhc-meta-line">
-              <span>Status: <strong id="student-status-val">—</strong></span>
-              <span>Vault Files: <strong id="student-docs-val">0</strong></span>
-            </div>
-            <a id="open-vault-link" href="#" target="_blank" rel="noopener noreferrer" class="uhc-link">
-              Open Student Vault in Admin Panel →
-            </a>
-          </div>
-        </div>
-
-        <div class="uhc-actions-stack">
-          <button id="autofill-all-btn" type="button" class="uhc-btn-primary">
-            Scan &amp; AutoFill Page
-          </button>
-          <button id="attach-docs-only-btn" type="button" class="uhc-btn-gold">
-            Auto-Attach Documents (Empty Slots Only)
-          </button>
-        </div>
-
-        <!-- Last Run Summary -->
-        <div id="run-summary" class="uhc-summary hidden">
-          <div><strong id="sum-fields">0</strong><span>Fields Filled</span></div>
-          <div><strong id="sum-files">0</strong><span>Docs Attached</span></div>
-          <div><strong id="sum-missing">0</strong><span>Missing Docs</span></div>
-        </div>
-
-        <!-- Missing Documents Warning List -->
-        <div id="missing-docs-card" class="uhc-card uhc-card-warn hidden">
-          <div class="uhc-row-between">
-            <h2 class="uhc-warn-title">Missing Documents Flagged</h2>
-            <span id="missing-count-label" class="uhc-warn-count">0</span>
-          </div>
-          <p class="uhc-muted">
-            Highlighted in red on the page. Upload missing PDFs to the Vault, click <strong>Refresh Student</strong>, then run <strong>Auto-Attach Documents</strong>.
-          </p>
-          <div id="missing-docs-list" class="uhc-missing-list"></div>
-        </div>
-
-        <!-- Optional Draft SOP Drawer -->
-        <div id="sop-draft-card" class="uhc-card hidden">
-          <div class="uhc-row-between">
-            <h2 id="sop-draft-title">Draft Statement of Purpose</h2>
-            <button id="close-sop-btn" type="button" class="uhc-btn-ghost">Close</button>
-          </div>
-          <p id="sop-draft-meta" class="uhc-muted"></p>
-          <textarea id="sop-draft-textarea" class="uhc-textarea" rows="11"></textarea>
-          <div class="uhc-row-gap">
-            <button id="copy-sop-btn" type="button" class="uhc-btn-primary">Copy Draft</button>
-            <button id="download-sop-btn" type="button" class="uhc-btn-outline">Download .txt</button>
-          </div>
-        </div>
-      </section>
     </main>
 
+    <script src="pdfWriter.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>

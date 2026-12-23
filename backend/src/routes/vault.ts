@@ -26,12 +26,76 @@ const createProfileSchema = z.object({
   phone: z.string().max(40).optional().or(z.literal("")),
 });
 
+const ALL_ACCEPTED_APP_STATUSES = [
+  "Draft",
+  "Ready to Forward",
+  "Forwarded",
+  "Under Review",
+  "Conditional Offer",
+  "Unconditional Offer",
+  "Rejected",
+  "Visa Applied",
+  "in_progress",
+  "submitted",
+  "offer_received",
+] as const;
+
 const updateProfileSchema = z.object({
   fullName: z.string().min(1).max(160).optional(),
   email: z.string().max(160).optional().nullable(),
   phone: z.string().max(40).optional().nullable(),
   status: z.enum(["draft", "verified"]).optional(),
   extractedJson: z.record(z.string(), z.any()).optional(),
+  naDocTypes: z.array(z.string()).max(20).optional(),
+  applicationLogs: z.array(z.any()).max(200).optional(),
+  visaMilestones: z.tuple([z.boolean(), z.boolean(), z.boolean(), z.boolean()]).optional(),
+  timeline: z.array(z.any()).max(200).optional(),
+  followUp: z
+    .object({
+      text: z.string().max(500).default(""),
+      scheduledAt: z.string().max(120).default(""),
+    })
+    .nullable()
+    .optional(),
+});
+
+const patchDocumentSchema = z.object({
+  docType: z.string().min(1).max(60).optional(),
+  fileName: z.string().min(1).max(200).optional(),
+});
+
+const applicationLogSchema = z.object({
+  university: z.string().min(1).max(200),
+  program: z.string().max(200).optional().default(""),
+  country: z.string().max(80).optional().default(""),
+  intake: z.string().max(80).optional().default(""),
+  portalType: z.string().max(80).optional().default(""),
+  portalUrl: z.string().max(1000).optional().default(""),
+  forwardedDate: z.string().max(60).optional().default(""),
+  deadline: z.string().max(80).optional().default(""),
+  attachedDocs: z.array(z.string().max(160)).max(30).optional().default([]),
+  missingDocs: z.array(z.string().max(160)).max(30).optional().default([]),
+  notes: z.string().max(1000).optional().default(""),
+  counselorName: z.string().max(120).optional().default(""),
+  status: z.enum(ALL_ACCEPTED_APP_STATUSES).optional().default("Forwarded"),
+});
+
+const patchApplicationLogSchema = z.object({
+  university: z.string().min(1).max(200).optional(),
+  program: z.string().max(200).optional(),
+  country: z.string().max(80).optional(),
+  intake: z.string().max(80).optional(),
+  portalType: z.string().max(80).optional(),
+  portalUrl: z.string().max(1000).optional(),
+  forwardedDate: z.string().max(60).optional(),
+  deadline: z.string().max(80).optional(),
+  notes: z.string().max(1000).optional(),
+  status: z.enum(ALL_ACCEPTED_APP_STATUSES).optional(),
+});
+
+const timelineNoteSchema = z.object({
+  tag: z.enum(["General", "Application", "Document", "Visa"]).optional().default("General"),
+  text: z.string().min(1).max(1000),
 });
 
 const uploadFileItemSchema = z.object({
@@ -78,6 +142,9 @@ adminVaultRouter.get("/", async (_req: Request, res: Response) => {
         phone: p.phone,
         status: p.status,
         docCount: p.docCount,
+        readiness: p.readiness,
+        naDocTypes: p.naDocTypes || [],
+        applicationCount: (p.applicationLogs || []).length,
         updatedAt: p.updatedAt,
       })),
     });
@@ -216,14 +283,31 @@ adminVaultRouter.put("/:id", async (req: Request, res: Response) => {
         ? parsed.data.phone
         : extracted?.phone || existing?.phone || null;
 
-    const updated = await vaultStore.upsertProfile({
+    const nextStatus = parsed.data.status || existing?.status || "draft";
+    let updated = await vaultStore.upsertProfile({
       studentId: existing?.studentId || id,
       fullName,
       email,
       phone,
       extractedJson: extracted,
-      status: parsed.data.status || existing?.status || "draft",
+      naDocTypes: parsed.data.naDocTypes
+        ? parsed.data.naDocTypes.map((d) => normalizeDocType(d))
+        : undefined,
+      applicationLogs: parsed.data.applicationLogs,
+      visaMilestones: parsed.data.visaMilestones,
+      timeline: parsed.data.timeline,
+      followUp: parsed.data.followUp,
+      status: nextStatus,
     });
+
+    if (existing && parsed.data.status && parsed.data.status !== existing.status) {
+      const logged = await vaultStore.addTimelineEntry(updated.studentId, {
+        tag: "General",
+        text: `Student vault profile marked as ${parsed.data.status === "verified" ? "Verified" : "Draft"}.`,
+        author: req.user?.email || "Counselor",
+      });
+      if (logged) updated = logged;
+    }
 
     return res.json({ success: true, data: updated });
   } catch (err: any) {
@@ -282,6 +366,16 @@ adminVaultRouter.post("/:id/documents", async (req: Request, res: Response) => {
       uploadedDocs.push(doc);
     }
 
+    if (uploadedDocs.length > 0) {
+      const names = uploadedDocs.map((d) => d.fileName).slice(0, 3).join(", ");
+      const more = uploadedDocs.length > 3 ? ` (+${uploadedDocs.length - 3} more)` : "";
+      await vaultStore.addTimelineEntry(profile.studentId, {
+        tag: "Document",
+        text: `Uploaded ${uploadedDocs.length} document${uploadedDocs.length > 1 ? "s" : ""}: ${names}${more}.`,
+        author: req.user?.email || "Counselor",
+      });
+    }
+
     const refreshed = await vaultStore.findProfile(profile.id);
     return res.status(201).json({
       success: true,
@@ -295,6 +389,185 @@ adminVaultRouter.post("/:id/documents", async (req: Request, res: Response) => {
     return res.status(400).json({
       success: false,
       error: { code: "UPLOAD_FAILED", message: err?.message || "Failed to upload document(s)" },
+    });
+  }
+});
+
+// PATCH /api/admin/vault/:id/documents/:docId - Rename or re-categorize document in-place
+adminVaultRouter.patch("/:id/documents/:docId", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const docId = String(req.params.docId || "").trim();
+    const parsed = patchDocumentSchema.safeParse(req.body);
+    if (!parsed.success || (!parsed.data.docType && !parsed.data.fileName)) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Provide a valid docType or fileName to update.",
+        },
+      });
+    }
+
+    const updatedDoc = await vaultStore.updateDocument(docId, {
+      docType: parsed.data.docType ? normalizeDocType(parsed.data.docType) : undefined,
+      fileName: parsed.data.fileName,
+    });
+
+    if (!updatedDoc) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Document not found" },
+      });
+    }
+
+    const profile = await vaultStore.findProfile(id);
+    return res.json({
+      success: true,
+      data: {
+        document: updatedDoc,
+        profile,
+      },
+    });
+  } catch (err: any) {
+    console.error("[AdminVault] Document update failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "UPDATE_FAILED", message: err?.message || "Failed to update document" },
+    });
+  }
+});
+
+// POST /api/admin/vault/:id/applications - Add an application log entry
+adminVaultRouter.post("/:id/applications", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const parsed = applicationLogSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Provide at least the target university name.",
+          details: parsed.error.errors,
+        },
+      });
+    }
+
+    const updated = await vaultStore.addApplicationLog(id, {
+      ...parsed.data,
+      counselorName: parsed.data.counselorName || req.user?.email || "Counselor",
+    });
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    return res.status(201).json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error("[AdminVault] Add application log failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "LOG_FAILED", message: err?.message || "Failed to save application log" },
+    });
+  }
+});
+
+// PATCH /api/admin/vault/:id/applications/:logId - Update an application log entry (status, deadline, details)
+adminVaultRouter.patch("/:id/applications/:logId", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const logId = String(req.params.logId || "").trim();
+    const parsed = patchApplicationLogSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Invalid application update payload.",
+          details: parsed.error.errors,
+        },
+      });
+    }
+
+    const updated = await vaultStore.updateApplicationLog(
+      id,
+      logId,
+      parsed.data,
+      req.user?.email || "Counselor"
+    );
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Application entry or student vault not found" },
+      });
+    }
+    return res.json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error("[AdminVault] Update application log failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "UPDATE_FAILED", message: err?.message || "Failed to update application log" },
+    });
+  }
+});
+
+// DELETE /api/admin/vault/:id/applications/:logId - Delete an application log entry
+adminVaultRouter.delete("/:id/applications/:logId", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const logId = String(req.params.logId || "").trim();
+    const updated = await vaultStore.deleteApplicationLog(id, logId);
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    return res.json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error("[AdminVault] Delete application log failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "DELETE_FAILED", message: err?.message || "Failed to remove application log" },
+    });
+  }
+});
+
+// POST /api/admin/vault/:id/timeline - Add a counselor note to the case timeline
+adminVaultRouter.post("/:id/timeline", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const parsed = timelineNoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Please write a note before adding to the timeline.",
+          details: parsed.error.errors,
+        },
+      });
+    }
+
+    const updated = await vaultStore.addTimelineEntry(id, {
+      tag: parsed.data.tag,
+      text: parsed.data.text,
+      author: req.user?.email || "Counselor",
+    });
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    return res.status(201).json({ success: true, data: updated });
+  } catch (err: any) {
+    console.error("[AdminVault] Add timeline note failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: { code: "TIMELINE_FAILED", message: err?.message || "Failed to add timeline note" },
     });
   }
 });

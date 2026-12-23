@@ -2,12 +2,30 @@ import crypto from "crypto";
 import { prisma, getIsDatabaseConfigured } from "../db.js";
 import {
   ExtractedStudentProfile,
+  ApplicationLogEntry,
+  ApplicationStatus,
+  CaseTimelineEntry,
+  CaseTimelineTag,
+  FollowUpReminder,
+  VisaMilestones,
   VaultDocRecord,
   VaultDocType,
   VaultProfileRecord,
   ExtensionTokenRecord,
   ExtensionReleaseRecord,
   normalizeExtractedJson,
+  normalizeDocType,
+  normalizeApplicationStatus,
+  normalizeApplicationLogEntry,
+  normalizeTimelineTag,
+  normalizeTimelineEntry,
+  normalizeVisaMilestones,
+  normalizeFollowUp,
+  sanitizeFileName,
+  extractWorkspaceMeta,
+  attachWorkspaceMetaToJson,
+  computeCoreReadiness,
+  getVaultFileSizeBytes,
   deleteVaultFileFromDisk,
   deleteExtensionReleaseFromDisk,
   generateExtensionToken,
@@ -107,7 +125,44 @@ function mapPrismaRelease(row: any): ExtensionReleaseRecord {
   };
 }
 
+function enrichDocRecord(d: any): VaultDocRecord {
+  return {
+    id: d.id,
+    profileId: d.profileId,
+    docType: d.docType,
+    fileName: d.fileName,
+    mimeType: d.mimeType,
+    fileUrl: d.fileUrl,
+    fileSizeBytes:
+      typeof d.fileSizeBytes === "number" && d.fileSizeBytes > 0
+        ? d.fileSizeBytes
+        : getVaultFileSizeBytes(d.fileUrl),
+    uploadedBy: d.uploadedBy,
+    uploadedAt:
+      d.uploadedAt instanceof Date ? d.uploadedAt.toISOString() : String(d.uploadedAt),
+  };
+}
+
 function mapPrismaProfile(row: any): VaultProfileRecord {
+  const documents = Array.isArray(row.documents) ? row.documents.map(enrichDocRecord) : [];
+  const meta = extractWorkspaceMeta(row.extractedJson);
+  const naDocTypes = Array.isArray(row.naDocTypes)
+    ? row.naDocTypes.map((d: any) => normalizeDocType(String(d)))
+    : meta.naDocTypes;
+  const applicationLogs = Array.isArray(row.applicationLogs)
+    ? row.applicationLogs.map((l: any) => normalizeApplicationLogEntry(l))
+    : meta.applicationLogs;
+  const visaMilestones = Array.isArray(row.visaMilestones)
+    ? normalizeVisaMilestones(row.visaMilestones)
+    : meta.visaMilestones;
+  const timeline = Array.isArray(row.timeline)
+    ? row.timeline
+        .map((t: any) => normalizeTimelineEntry(t))
+        .filter((t: CaseTimelineEntry | null): t is CaseTimelineEntry => Boolean(t))
+    : meta.timeline;
+  const followUp =
+    row.followUp !== undefined ? normalizeFollowUp(row.followUp) : meta.followUp;
+
   return {
     id: row.id,
     studentId: row.studentId,
@@ -120,21 +175,15 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
       email: row.email,
       phone: row.phone,
     }),
+    naDocTypes,
+    applicationLogs,
+    visaMilestones,
+    timeline,
+    followUp,
+    readiness: computeCoreReadiness(documents, naDocTypes),
     status: row.status === "verified" ? "verified" : "draft",
     updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt),
-    documents: Array.isArray(row.documents)
-      ? row.documents.map((d: any) => ({
-          id: d.id,
-          profileId: d.profileId,
-          docType: d.docType,
-          fileName: d.fileName,
-          mimeType: d.mimeType,
-          fileUrl: d.fileUrl,
-          uploadedBy: d.uploadedBy,
-          uploadedAt:
-            d.uploadedAt instanceof Date ? d.uploadedAt.toISOString() : String(d.uploadedAt),
-        }))
-      : [],
+    documents,
   };
 }
 
@@ -159,7 +208,10 @@ export const vaultStore = {
     const db = readFallbackVaultDb();
     return [...db.profiles]
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-      .map((p) => ({ ...p, docCount: p.documents.length }));
+      .map((p) => {
+        const mapped = mapPrismaProfile(p);
+        return { ...mapped, docCount: mapped.documents.length };
+      });
   },
 
   async findProfile(idOrStudentId: string): Promise<VaultProfileRecord | null> {
@@ -180,7 +232,8 @@ export const vaultStore = {
     }
 
     const db = readFallbackVaultDb();
-    return db.profiles.find((p) => p.id === key || p.studentId === key) || null;
+    const found = db.profiles.find((p) => p.id === key || p.studentId === key) || null;
+    return found ? mapPrismaProfile(found) : null;
   },
 
   async findProfileByEmail(email: string): Promise<VaultProfileRecord | null> {
@@ -201,7 +254,8 @@ export const vaultStore = {
     }
 
     const db = readFallbackVaultDb();
-    return db.profiles.find((p) => (p.email || "").toLowerCase().trim() === clean) || null;
+    const found = db.profiles.find((p) => (p.email || "").toLowerCase().trim() === clean) || null;
+    return found ? mapPrismaProfile(found) : null;
   },
 
   async upsertProfile(params: {
@@ -210,6 +264,11 @@ export const vaultStore = {
     email?: string | null;
     phone?: string | null;
     extractedJson?: Partial<ExtractedStudentProfile>;
+    naDocTypes?: VaultDocType[];
+    applicationLogs?: ApplicationLogEntry[];
+    visaMilestones?: VisaMilestones;
+    timeline?: CaseTimelineEntry[];
+    followUp?: FollowUpReminder | null;
     status?: "draft" | "verified";
     userId?: string | null;
   }): Promise<VaultProfileRecord> {
@@ -224,6 +283,31 @@ export const vaultStore = {
       const existing = await (prisma as any).studentVaultProfile.findFirst({
         where: { OR: [{ id: cleanStudentId }, { studentId: cleanStudentId }] },
       });
+      const existingMeta = extractWorkspaceMeta(existing?.extractedJson);
+      const nextMeta = {
+        naDocTypes:
+          params.naDocTypes !== undefined
+            ? params.naDocTypes.map((d) => normalizeDocType(d))
+            : existingMeta.naDocTypes,
+        applicationLogs:
+          params.applicationLogs !== undefined
+            ? params.applicationLogs.map((l) => normalizeApplicationLogEntry(l))
+            : existingMeta.applicationLogs,
+        visaMilestones:
+          params.visaMilestones !== undefined
+            ? normalizeVisaMilestones(params.visaMilestones)
+            : existingMeta.visaMilestones,
+        timeline:
+          params.timeline !== undefined
+            ? params.timeline
+                .map((t) => normalizeTimelineEntry(t))
+                .filter((t): t is CaseTimelineEntry => Boolean(t))
+            : existingMeta.timeline,
+        followUp:
+          params.followUp !== undefined
+            ? normalizeFollowUp(params.followUp)
+            : existingMeta.followUp,
+      };
       const mergedExtracted = normalizeExtractedJson(
         {
           ...(existing?.extractedJson && typeof existing.extractedJson === "object"
@@ -233,6 +317,7 @@ export const vaultStore = {
         },
         { fullName: cleanName, email: cleanEmail, phone: cleanPhone }
       );
+      const storedJson = attachWorkspaceMetaToJson(mergedExtracted, nextMeta);
 
       const row = existing
         ? await (prisma as any).studentVaultProfile.update({
@@ -241,7 +326,7 @@ export const vaultStore = {
               fullName: cleanName,
               ...(cleanEmail !== undefined && { email: cleanEmail }),
               ...(cleanPhone !== undefined && { phone: cleanPhone }),
-              extractedJson: mergedExtracted as any,
+              extractedJson: storedJson as any,
               ...(params.status && { status }),
             },
             include: { documents: { orderBy: { uploadedAt: "desc" } } },
@@ -253,7 +338,7 @@ export const vaultStore = {
               fullName: cleanName,
               email: cleanEmail,
               phone: cleanPhone,
-              extractedJson: mergedExtracted as any,
+              extractedJson: storedJson as any,
               status,
             },
             include: { documents: { orderBy: { uploadedAt: "desc" } } },
@@ -268,6 +353,34 @@ export const vaultStore = {
     );
     if (idx !== -1) {
       const current = db.profiles[idx];
+      const existingMeta = extractWorkspaceMeta(current.extractedJson);
+      const nextNa =
+        params.naDocTypes !== undefined
+          ? params.naDocTypes.map((d) => normalizeDocType(d))
+          : current.naDocTypes ?? existingMeta.naDocTypes;
+      const nextLogs =
+        params.applicationLogs !== undefined
+          ? params.applicationLogs.map((l) => normalizeApplicationLogEntry(l))
+          : (current.applicationLogs ?? existingMeta.applicationLogs).map((l) =>
+              normalizeApplicationLogEntry(l)
+            );
+      const nextMilestones =
+        params.visaMilestones !== undefined
+          ? normalizeVisaMilestones(params.visaMilestones)
+          : current.visaMilestones ?? existingMeta.visaMilestones;
+      const nextTimeline =
+        params.timeline !== undefined
+          ? params.timeline
+              .map((t) => normalizeTimelineEntry(t))
+              .filter((t): t is CaseTimelineEntry => Boolean(t))
+          : current.timeline ?? existingMeta.timeline;
+      const nextFollowUp =
+        params.followUp !== undefined
+          ? normalizeFollowUp(params.followUp)
+          : current.followUp !== undefined
+          ? current.followUp
+          : existingMeta.followUp;
+
       const mergedExtracted = normalizeExtractedJson(
         { ...current.extractedJson, ...(params.extractedJson || {}) },
         {
@@ -282,14 +395,26 @@ export const vaultStore = {
         email: cleanEmail !== null ? cleanEmail : current.email,
         phone: cleanPhone !== null ? cleanPhone : current.phone,
         extractedJson: mergedExtracted,
+        naDocTypes: nextNa,
+        applicationLogs: nextLogs,
+        visaMilestones: nextMilestones,
+        timeline: nextTimeline,
+        followUp: nextFollowUp,
         status: params.status ? status : current.status,
         updatedAt: now,
       };
       db.profiles[idx] = updated;
       writeFallbackVaultDb(db);
-      return updated;
+      return mapPrismaProfile(updated);
     }
 
+    const nextNa = (params.naDocTypes || []).map((d) => normalizeDocType(d));
+    const nextLogs = (params.applicationLogs || []).map((l) => normalizeApplicationLogEntry(l));
+    const nextMilestones = normalizeVisaMilestones(params.visaMilestones);
+    const nextTimeline = (params.timeline || [])
+      .map((t) => normalizeTimelineEntry(t))
+      .filter((t): t is CaseTimelineEntry => Boolean(t));
+    const nextFollowUp = normalizeFollowUp(params.followUp);
     const created: VaultProfileRecord = {
       id: `vp_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
       studentId: cleanStudentId,
@@ -302,13 +427,18 @@ export const vaultStore = {
         email: cleanEmail,
         phone: cleanPhone,
       }),
+      naDocTypes: nextNa,
+      applicationLogs: nextLogs,
+      visaMilestones: nextMilestones,
+      timeline: nextTimeline,
+      followUp: nextFollowUp,
       status,
       updatedAt: now,
       documents: [],
     };
     db.profiles.unshift(created);
     writeFallbackVaultDb(db);
-    return created;
+    return mapPrismaProfile(created);
   },
 
   async addDocument(params: {
@@ -403,6 +533,217 @@ export const vaultStore = {
       if (found) return found;
     }
     return null;
+  },
+
+  async updateDocument(
+    docId: string,
+    updates: { docType?: VaultDocType; fileName?: string }
+  ): Promise<VaultDocRecord | null> {
+    const cleanId = String(docId || "").trim();
+    if (!cleanId) return null;
+    const nextDocType = updates.docType ? normalizeDocType(updates.docType) : undefined;
+    const nextFileName =
+      typeof updates.fileName === "string" && updates.fileName.trim()
+        ? sanitizeFileName(updates.fileName)
+        : undefined;
+
+    if (getIsDatabaseConfigured()) {
+      await ensureVaultTables();
+      const existing = await (prisma as any).studentVaultDoc.findUnique({
+        where: { id: cleanId },
+      });
+      if (!existing) return null;
+      const updated = await (prisma as any).studentVaultDoc.update({
+        where: { id: cleanId },
+        data: {
+          ...(nextDocType ? { docType: nextDocType } : {}),
+          ...(nextFileName ? { fileName: nextFileName } : {}),
+        },
+      });
+      await (prisma as any).studentVaultProfile.update({
+        where: { id: existing.profileId },
+        data: { updatedAt: new Date() },
+      });
+      return enrichDocRecord(updated);
+    }
+
+    const db = readFallbackVaultDb();
+    for (const p of db.profiles) {
+      const doc = p.documents.find((d) => d.id === cleanId);
+      if (doc) {
+        if (nextDocType) doc.docType = nextDocType;
+        if (nextFileName) doc.fileName = nextFileName;
+        p.updatedAt = new Date().toISOString();
+        writeFallbackVaultDb(db);
+        return enrichDocRecord(doc);
+      }
+    }
+    return null;
+  },
+
+  async addApplicationLog(
+    idOrStudentId: string,
+    entry: Partial<Omit<ApplicationLogEntry, "id" | "status">> & {
+      university: string;
+      status?: string;
+    }
+  ): Promise<VaultProfileRecord | null> {
+    const profile = await this.findProfile(idOrStudentId);
+    if (!profile) return null;
+
+    const now = new Date().toISOString();
+    const logItem = normalizeApplicationLogEntry({
+      ...entry,
+      id: `app_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      appliedAt: entry.appliedAt || now,
+      forwardedDate: entry.forwardedDate || now.slice(0, 10),
+      status: normalizeApplicationStatus(entry.status || "Forwarded"),
+    });
+
+    const timelineEntry: CaseTimelineEntry = {
+      id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      tag: "Application",
+      text: `Logged application: ${logItem.university}${logItem.program ? ` — ${logItem.program}` : ""} (${logItem.status}).`,
+      createdAt: now,
+      author: logItem.counselorName || undefined,
+    };
+
+    const nextLogs = [logItem, ...(profile.applicationLogs || [])].slice(0, 200);
+    const nextTimeline = [timelineEntry, ...(profile.timeline || [])].slice(0, 200);
+    return this.upsertProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: profile.extractedJson,
+      naDocTypes: profile.naDocTypes,
+      applicationLogs: nextLogs,
+      visaMilestones: profile.visaMilestones,
+      timeline: nextTimeline,
+      followUp: profile.followUp,
+      status: profile.status,
+    });
+  },
+
+  async updateApplicationLog(
+    idOrStudentId: string,
+    logId: string,
+    patch: Partial<{
+      university: string;
+      program: string;
+      country: string;
+      intake: string;
+      portalType: string;
+      portalUrl: string;
+      forwardedDate: string;
+      deadline: string;
+      notes: string;
+      status: ApplicationStatus | string;
+    }>,
+    author?: string
+  ): Promise<VaultProfileRecord | null> {
+    const profile = await this.findProfile(idOrStudentId);
+    if (!profile) return null;
+
+    const existingLogs = profile.applicationLogs || [];
+    const idx = existingLogs.findIndex((l) => l.id === logId);
+    if (idx === -1) return null;
+
+    const current = existingLogs[idx];
+    const nextStatus =
+      patch.status !== undefined ? normalizeApplicationStatus(patch.status) : current.status;
+
+    const updatedLog = normalizeApplicationLogEntry({
+      ...current,
+      ...patch,
+      id: current.id,
+      appliedAt: current.appliedAt,
+      status: nextStatus,
+    });
+
+    const nextLogs = [...existingLogs];
+    nextLogs[idx] = updatedLog;
+
+    let nextTimeline = profile.timeline || [];
+    if (patch.status !== undefined && nextStatus !== current.status) {
+      const tlItem: CaseTimelineEntry = {
+        id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+        tag: "Application",
+        text: `Status updated for ${updatedLog.university}${updatedLog.program ? ` (${updatedLog.program})` : ""} → ${nextStatus}.`,
+        createdAt: new Date().toISOString(),
+        author: author || undefined,
+      };
+      nextTimeline = [tlItem, ...nextTimeline].slice(0, 200);
+    }
+
+    return this.upsertProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: profile.extractedJson,
+      naDocTypes: profile.naDocTypes,
+      applicationLogs: nextLogs,
+      visaMilestones: profile.visaMilestones,
+      timeline: nextTimeline,
+      followUp: profile.followUp,
+      status: profile.status,
+    });
+  },
+
+  async addTimelineEntry(
+    idOrStudentId: string,
+    entry: { tag?: CaseTimelineTag | string; text: string; author?: string }
+  ): Promise<VaultProfileRecord | null> {
+    const profile = await this.findProfile(idOrStudentId);
+    if (!profile) return null;
+    const cleanText = String(entry.text || "").trim().slice(0, 1000);
+    if (!cleanText) return profile;
+
+    const tlItem: CaseTimelineEntry = {
+      id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      tag: normalizeTimelineTag(entry.tag),
+      text: cleanText,
+      createdAt: new Date().toISOString(),
+      author: entry.author ? String(entry.author).trim().slice(0, 120) : undefined,
+    };
+
+    const nextTimeline = [tlItem, ...(profile.timeline || [])].slice(0, 200);
+    return this.upsertProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: profile.extractedJson,
+      naDocTypes: profile.naDocTypes,
+      applicationLogs: profile.applicationLogs,
+      visaMilestones: profile.visaMilestones,
+      timeline: nextTimeline,
+      followUp: profile.followUp,
+      status: profile.status,
+    });
+  },
+
+  async deleteApplicationLog(
+    idOrStudentId: string,
+    logId: string
+  ): Promise<VaultProfileRecord | null> {
+    const profile = await this.findProfile(idOrStudentId);
+    if (!profile) return null;
+    const nextLogs = (profile.applicationLogs || []).filter((l) => l.id !== logId);
+    return this.upsertProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: profile.extractedJson,
+      naDocTypes: profile.naDocTypes,
+      applicationLogs: nextLogs,
+      visaMilestones: profile.visaMilestones,
+      timeline: profile.timeline,
+      followUp: profile.followUp,
+      status: profile.status,
+    });
   },
 
   async deleteDocument(docId: string): Promise<VaultDocRecord | null> {

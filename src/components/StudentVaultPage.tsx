@@ -27,11 +27,29 @@ import {
   ChevronDown,
   ChevronUp,
   Puzzle,
+  Pencil,
+  Copy,
+  ClipboardList,
+  RefreshCw,
+  Send,
+  Clock,
+  Calendar,
+  Mail,
+  MessageSquare,
+  AlertTriangle,
+  FileDown,
 } from "lucide-react";
 import {
   vaultApi,
   VAULT_DOC_TYPE_META,
+  CORE_APPLICATION_DOC_TYPES,
+  APPLICATION_STATUSES,
+  CASE_TIMELINE_TAGS,
   VaultDocType,
+  ApplicationStatus,
+  ApplicationLogEntry,
+  CaseTimelineTag,
+  VisaMilestones,
   ExtractedStudentProfile,
   EMPTY_EXTRACTED_PROFILE,
   StudentVaultProfileDetail,
@@ -41,13 +59,14 @@ import {
 } from "../api/vault";
 import { authApi } from "../api/auth";
 import { getAuthToken, setAuthToken } from "../api/client";
+import { downloadStudentDossierPdf } from "../utils/dossierPdf";
 
 interface StudentVaultPageProps {
   studentId?: string;
   onNavigate: (path: string) => void;
 }
 
-type WorkspaceTab = "application_docs" | "other_docs" | "profile";
+type WorkspaceTab = "overview" | "application_docs" | "other_docs" | "profile" | "timeline";
 type StudentFilter = "all" | "verified" | "draft";
 
 interface QueuedUploadFile {
@@ -56,23 +75,105 @@ interface QueuedUploadFile {
   docType: VaultDocType;
 }
 
-const APPLICATION_DOC_TYPES: readonly VaultDocType[] = [
-  "PASSPORT",
-  "MATRIC_SSC",
-  "INTER_HSSC",
-  "TRANSCRIPT",
-  "DEGREE",
-  "IELTS",
-  "CV",
-  "SOP",
-  "LOR",
-  "EXPERIENCE_LETTER",
+interface ToastMessage {
+  id: string;
+  type: "success" | "error" | "info";
+  text: string;
+}
+
+interface ComposerState {
+  mode: "whatsapp" | "email";
+  title: string;
+  recipientLabel: string;
+  subject?: string;
+  body: string;
+  href?: string;
+}
+
+const APPLICATION_DOC_TYPES: readonly VaultDocType[] = CORE_APPLICATION_DOC_TYPES;
+
+const OTHER_IMPORTANT_DOC_TYPES: readonly VaultDocType[] = ["BANK_STATEMENT", "OTHER"] as const;
+
+const PRIORITY_PROFILE_FIELDS = new Set<keyof ExtractedStudentProfile>([
+  "fullName",
+  "passportNumber",
+  "dob",
+  "nationality",
+  "email",
+  "phone",
+  "bachelorDegree",
+  "cgpa",
+  "ieltsOverall",
+  "targetDegree",
+]);
+
+const VISA_MILESTONE_STEPS = [
+  { label: "Offer Letter", sub: "Admit Received" },
+  { label: "Blocked Account", sub: "Funding Proof" },
+  { label: "Health Insurance", sub: "Coverage Ready" },
+  { label: "Embassy Appt.", sub: "Visa Filing" },
 ] as const;
 
-const OTHER_IMPORTANT_DOC_TYPES: readonly VaultDocType[] = [
-  "BANK_STATEMENT",
-  "OTHER",
+const COUNTRY_OPTIONS = [
+  "Germany",
+  "Italy",
+  "UK",
+  "Finland",
+  "Austria",
+  "Netherlands",
+  "France",
+  "Sweden",
+  "Hungary",
+  "Other",
 ] as const;
+
+const INTAKE_OPTIONS = [
+  "Winter 2026",
+  "Summer 2027",
+  "Winter 2027",
+  "Fall 2027",
+  "Spring 2027",
+  "Rolling",
+] as const;
+
+const PORTAL_TYPE_OPTIONS = [
+  "Uni-Assist",
+  "Direct Portal",
+  "Universitaly",
+  "UCAS",
+  "DreamApply",
+  "Studyinfo",
+  "Embassy / Visa",
+  "Scholarship Portal",
+] as const;
+
+const STATUS_SELECT_STYLES: Record<ApplicationStatus, string> = {
+  Draft: "bg-slate-100 text-slate-700 border-slate-300",
+  "Ready to Forward": "bg-indigo-50 text-indigo-700 border-indigo-200",
+  Forwarded: "bg-blue-50 text-blue-800 border-blue-200",
+  "Under Review": "bg-amber-50 text-amber-800 border-amber-300",
+  "Conditional Offer": "bg-emerald-50 text-emerald-700 border-emerald-200",
+  "Unconditional Offer": "bg-emerald-100 text-emerald-800 border-emerald-300",
+  Rejected: "bg-rose-50 text-rose-700 border-rose-200",
+  "Visa Applied": "bg-purple-50 text-purple-700 border-purple-200",
+};
+
+const TIMELINE_TAG_STYLES: Record<CaseTimelineTag, string> = {
+  General: "bg-slate-100 text-slate-700 border-slate-200",
+  Application: "bg-blue-50 text-blue-800 border-blue-200",
+  Document: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  Visa: "bg-amber-50 text-amber-800 border-amber-200",
+};
+
+function normalizeClientAppStatus(raw?: string): ApplicationStatus {
+  const val = String(raw || "").trim();
+  const lower = val.toLowerCase();
+  if (lower === "submitted") return "Forwarded";
+  if (lower === "in_progress" || lower === "in progress") return "Draft";
+  if (lower === "offer_received" || lower === "offer received") return "Conditional Offer";
+  const match = APPLICATION_STATUSES.find((s) => s.toLowerCase() === lower);
+  return match || "Draft";
+}
 
 function isApplicationDocType(docType: string): boolean {
   return (APPLICATION_DOC_TYPES as readonly string[]).includes(String(docType || "").toUpperCase());
@@ -88,7 +189,6 @@ function isApplicationDocType(docType: string): boolean {
 function autoClassifyDocType(fileName: string): VaultDocType {
   const lower = fileName.toLowerCase();
 
-  // Check explicit non-application / financial files first
   if (
     lower.includes("bank") ||
     lower.includes("blocked") ||
@@ -116,7 +216,6 @@ function autoClassifyDocType(fileName: string): VaultDocType {
     return "INTER_HSSC";
   }
 
-  // Matric (SSC)
   if (
     /\bmatric/.test(lower) ||
     /\bssc\b/.test(lower) ||
@@ -165,18 +264,44 @@ function autoClassifyDocType(fileName: string): VaultDocType {
     return "LOR";
   if (lower.includes("experience") || lower.includes("employment")) return "EXPERIENCE_LETTER";
 
-  // All remaining documents automatically go into Other Important Docs
   return "OTHER";
 }
 
-function getStudentInitials(name: string): string {
-  const parts = String(name || "")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length === 0) return "ST";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+function formatFileSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatShortDate(raw?: string): string {
+  if (!raw) return "—";
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function formatDateTime(raw?: string): string {
+  if (!raw) return "";
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function parseDeadlineMs(raw?: string): number | null {
+  if (!raw || !raw.trim()) return null;
+  const ms = Date.parse(raw.trim());
+  return Number.isNaN(ms) ? null : ms;
 }
 
 interface FieldConfig {
@@ -220,8 +345,17 @@ const PROFILE_FIELD_GROUPS: Array<{
     fields: [
       { key: "email", label: "Email Address", placeholder: "student@example.com" },
       { key: "phone", label: "Phone Number", placeholder: "(+92) 3444245705" },
-      { key: "linkedinOrPortfolio", label: "LinkedIn / ORCID / Scholar URL", placeholder: "https://linkedin.com/in/..." },
-      { key: "address", label: "Full Residential Address", placeholder: "House #, Street #, Mohalla, Post Office, Tehsil", fullWidth: true },
+      {
+        key: "linkedinOrPortfolio",
+        label: "LinkedIn / ORCID / Scholar URL",
+        placeholder: "https://linkedin.com/in/...",
+      },
+      {
+        key: "address",
+        label: "Full Residential Address",
+        placeholder: "House #, Street #, Mohalla, Post Office, Tehsil",
+        fullWidth: true,
+      },
       { key: "city", label: "City", placeholder: "Swat" },
       { key: "postalCode", label: "Postal / ZIP Code", placeholder: "19200" },
       { key: "country", label: "Country", placeholder: "Pakistan" },
@@ -232,8 +366,16 @@ const PROFILE_FIELD_GROUPS: Array<{
     title: "About Me, Target Program & Research Interests",
     subtitle: "Personal statement summary, target degree abroad, and focus topics",
     fields: [
-      { key: "targetDegree", label: "Target Degree / Program Abroad", placeholder: "Master's in Commerce / Ph.D. in Mathematics" },
-      { key: "researchInterests", label: "Research Interests / Specialization", placeholder: "Fractional derivatives, plant metabolomics & biodiversity", fullWidth: false },
+      {
+        key: "targetDegree",
+        label: "Target Degree / Program Abroad",
+        placeholder: "Master's in Commerce / Ph.D. in Mathematics",
+      },
+      {
+        key: "researchInterests",
+        label: "Research Interests / Specialization",
+        placeholder: "Fractional derivatives, plant metabolomics & biodiversity",
+      },
       {
         key: "aboutMe",
         label: "About Me / Academic Summary",
@@ -256,7 +398,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "additionalDegrees",
         label: "Additional Degrees / Diplomas (e.g. B.Ed., PGD)",
-        placeholder: "Bachelor of Education (B.Ed.) 1.5 Year — Allama Iqbal Open University (2023–2025) — CGPA 2.94/4.0",
+        placeholder:
+          "Bachelor of Education (B.Ed.) 1.5 Year — Allama Iqbal Open University (2023–2025) — CGPA 2.94/4.0",
         multiline: true,
         rows: 2,
         fullWidth: true,
@@ -268,8 +411,16 @@ const PROFILE_FIELD_GROUPS: Array<{
     title: "Bachelor's / Undergraduate Education",
     subtitle: "Degree title, university, dates, CGPA, credits, EQF level, subjects, and thesis",
     fields: [
-      { key: "bachelorDegree", label: "Bachelor's Degree / Major", placeholder: "BS in Commerce / BS Botany / BS Mathematics" },
-      { key: "bachelorUniversity", label: "Bachelor's University", placeholder: "University of Malakand / University of Swat" },
+      {
+        key: "bachelorDegree",
+        label: "Bachelor's Degree / Major",
+        placeholder: "BS in Commerce / BS Botany / BS Mathematics",
+      },
+      {
+        key: "bachelorUniversity",
+        label: "Bachelor's University",
+        placeholder: "University of Malakand / University of Swat",
+      },
       { key: "bachelorDates", label: "Study Dates", placeholder: "15 Aug 2019 – 3 Aug 2023" },
       { key: "cgpa", label: "CGPA / Final Grade", placeholder: "3.66/4.0 (Grade A)" },
       { key: "graduationYear", label: "Graduation Year", placeholder: "2023" },
@@ -302,7 +453,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "highSchool",
         label: "Intermediate (HSSC) / FSc / A-Level",
-        placeholder: "Intermediate (Pre-Engineering) — International Public School & College Kabal (2017–2019) — 66.73% (Grade B)",
+        placeholder:
+          "Intermediate (Pre-Engineering) — International Public School & College Kabal (2017–2019) — 66.73% (Grade B)",
         multiline: true,
         rows: 2,
         fullWidth: true,
@@ -310,7 +462,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "matricSsc",
         label: "Matric (SSC) / O-Level",
-        placeholder: "Secondary School Certificate (SSC) — Garland Model School, Galoch (2015–2017) — 74.36% (Grade A)",
+        placeholder:
+          "Secondary School Certificate (SSC) — Garland Model School, Galoch (2015–2017) — 74.36% (Grade A)",
         multiline: true,
         rows: 2,
         fullWidth: true,
@@ -328,7 +481,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "otherLanguages",
         label: "Other Languages (CEFR Listening / Reading / Speaking / Writing)",
-        placeholder: "English (Listening: C1, Reading: C1, Spoken: B2, Writing: C1); Urdu (C1 across all skills)",
+        placeholder:
+          "English (Listening: C1, Reading: C1, Spoken: B2, Writing: C1); Urdu (C1 across all skills)",
         multiline: true,
         rows: 2,
         fullWidth: true,
@@ -349,7 +503,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "workExperience",
         label: "Work Experience Entries",
-        placeholder: "Lab Assistant — University of Swat (Sep 2023 – Current) — Set up lab practicals, maintain microscopes...",
+        placeholder:
+          "Lab Assistant — University of Swat (Sep 2023 – Current) — Set up lab practicals, maintain microscopes...",
         multiline: true,
         rows: 5,
         fullWidth: true,
@@ -364,7 +519,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "publications",
         label: "Academic Publications & Submitted Papers",
-        placeholder: "2025 — Controlling worm propagation in wireless sensor networks (Status: Published) — Journal: PLOS ONE, Vol. 20 Issue 11...",
+        placeholder:
+          "2025 — Controlling worm propagation in wireless sensor networks (Status: Published) — Journal: PLOS ONE...",
         multiline: true,
         rows: 5,
         fullWidth: true,
@@ -387,7 +543,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "certifications",
         label: "Certifications & Courses",
-        placeholder: "ADB Institute — Climate Change & Sovereign Risk (Jan 2025); Genomac Bioinformatics Course 201...",
+        placeholder:
+          "ADB Institute — Climate Change & Sovereign Risk (Jan 2025); Genomac Bioinformatics Course 201...",
         multiline: true,
         rows: 3,
         fullWidth: true,
@@ -395,7 +552,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "conferencesAndSeminars",
         label: "Conferences, Seminars & Workshops",
-        placeholder: "5th International Conference on Advances in Biosciences — University of Swat (May 2022)...",
+        placeholder:
+          "5th International Conference on Advances in Biosciences — University of Swat (May 2022)...",
         multiline: true,
         rows: 4,
         fullWidth: true,
@@ -426,7 +584,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "digitalSkills",
         label: "Digital, Lab & Technical Skills",
-        placeholder: "Python, C++, Math Software, Laboratory Software, MS Office, CRM, SEO, Research Databases",
+        placeholder:
+          "Python, C++, Math Software, Laboratory Software, MS Office, CRM, SEO, Research Databases",
         multiline: true,
         rows: 2,
         fullWidth: true,
@@ -434,7 +593,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "recommendations",
         label: "Academic / Professional Recommendations & Referees",
-        placeholder: "Dr. Faiz Muhammad Khan — Associate Professor (Mathematics) — drfaiz@uswat.edu.pk...",
+        placeholder:
+          "Dr. Faiz Muhammad Khan — Associate Professor (Mathematics) — drfaiz@uswat.edu.pk...",
         multiline: true,
         rows: 5,
         fullWidth: true,
@@ -442,7 +602,8 @@ const PROFILE_FIELD_GROUPS: Array<{
       {
         key: "otherAchievements",
         label: "Other Achievements, Patents, Grants & Projects",
-        placeholder: "Additional competitions, leadership roles, capstone projects, or notable accomplishments...",
+        placeholder:
+          "Additional competitions, leadership roles, capstone projects, or notable accomplishments...",
         multiline: true,
         rows: 3,
         fullWidth: true,
@@ -451,55 +612,144 @@ const PROFILE_FIELD_GROUPS: Array<{
   },
 ];
 
+const TOTAL_PROFILE_FIELD_COUNT = PROFILE_FIELD_GROUPS.reduce(
+  (sum, g) => sum + g.fields.length,
+  0
+);
+
 export default function StudentVaultPage({ studentId, onNavigate }: StudentVaultPageProps) {
+  // Authentication state
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(getAuthToken()));
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
+  // Sidebar student directory
   const [profilesList, setProfilesList] = useState<StudentVaultSummary[]>([]);
   const [loadingProfiles, setLoadingProfiles] = useState(false);
   const [studentSearch, setStudentSearch] = useState("");
   const [studentFilter, setStudentFilter] = useState<StudentFilter>("all");
 
+  // Active student vault state
   const [activeProfile, setActiveProfile] = useState<StudentVaultProfileDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [formState, setFormState] = useState<ExtractedStudentProfile>({ ...EMPTY_EXTRACTED_PROFILE });
   const [statusValue, setStatusValue] = useState<"draft" | "verified">("draft");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview");
 
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("application_docs");
-  const [docSearch, setDocSearch] = useState("");
+  // Overview Applications Tracker state
+  const [countryFilter, setCountryFilter] = useState<string>("ALL");
+  const [updatingAppId, setUpdatingAppId] = useState<string | null>(null);
+  const [confirmDeleteAppId, setConfirmDeleteAppId] = useState<string | null>(null);
+  const [savingMilestones, setSavingMilestones] = useState(false);
+
+  // Forward New Application Modal state
+  const [showAddAppModal, setShowAddAppModal] = useState(false);
+  const [appUni, setAppUni] = useState("");
+  const [appProgram, setAppProgram] = useState("");
+  const [appCountry, setAppCountry] = useState("Germany");
+  const [appIntake, setAppIntake] = useState("Winter 2027");
+  const [appPortalType, setAppPortalType] = useState("Uni-Assist");
+  const [appDeadline, setAppDeadline] = useState("");
+  const [appStatus, setAppStatus] = useState<ApplicationStatus>("Forwarded");
+  const [appPortalUrl, setAppPortalUrl] = useState("");
+  const [appNotes, setAppNotes] = useState("");
+  const [savingApp, setSavingApp] = useState(false);
+
+  // Create New Student Modal state
+  const [showNewStudentModal, setShowNewStudentModal] = useState(false);
+  const [newStudentName, setNewStudentName] = useState("");
+  const [newStudentId, setNewStudentId] = useState("");
+  const [newStudentEmail, setNewStudentEmail] = useState("");
+  const [newStudentPhone, setNewStudentPhone] = useState("");
+  const [creatingStudent, setCreatingStudent] = useState(false);
+
+  // Documents upload, slot drag-drop, rename/move, preview state
+  const [queuedFiles, setQueuedFiles] = useState<QueuedUploadFile[]>([]);
+  const [uploadingQueue, setUploadingQueue] = useState(false);
+  const [slotUploading, setSlotUploading] = useState<VaultDocType | null>(null);
+  const [dragOverSlot, setDragOverSlot] = useState<VaultDocType | null>(null);
+  const [dragOverZone, setDragOverZone] = useState<"app" | "other" | null>(null);
+  const [otherDocSearch, setOtherDocSearch] = useState("");
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [editingDocName, setEditingDocName] = useState("");
+  const [editingDocType, setEditingDocType] = useState<VaultDocType>("OTHER");
+  const [savingDocEdit, setSavingDocEdit] = useState(false);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
 
-  const [loading, setLoading] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  // Document preview modal state
+  const [previewDoc, setPreviewDoc] = useState<StudentVaultDocItem | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewMime, setPreviewMime] = useState<string>("");
+  const [loadingPreview, setLoadingPreview] = useState(false);
+
+  // Profile & OCR state
+  const [savingProfile, setSavingProfile] = useState(false);
   const [quickReading, setQuickReading] = useState(false);
-  const [extracting, setExtracting] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [extractingGemini, setExtractingGemini] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() => {
+    const initial: Record<string, boolean> = {};
+    for (const g of PROFILE_FIELD_GROUPS) {
+      initial[g.id] = g.id === "identity" || g.id === "contact" || g.id === "bachelor" || g.id === "languages";
+    }
+    return initial;
+  });
 
-  const [queuedFiles, setQueuedFiles] = useState<QueuedUploadFile[]>([]);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Case Timeline & Follow-Up state
+  const [noteText, setNoteText] = useState("");
+  const [noteTag, setNoteTag] = useState<CaseTimelineTag>("General");
+  const [savingNote, setSavingNote] = useState(false);
+  const [followUpText, setFollowUpText] = useState("");
+  const [followUpScheduled, setFollowUpScheduled] = useState("");
+  const [savingFollowUp, setSavingFollowUp] = useState(false);
 
-  const [banner, setBanner] = useState<{ type: "success" | "error" | "info"; text: string } | null>(
-    null
-  );
+  // Quick Message / Email Composer modal
+  const [composer, setComposer] = useState<ComposerState | null>(null);
 
-  // Create New Student Vault modal state
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newStudentId, setNewStudentId] = useState("");
-  const [newFullName, setNewFullName] = useState("");
-  const [newEmail, setNewEmail] = useState("");
-  const [newPhone, setNewPhone] = useState("");
-  const [creatingVault, setCreatingVault] = useState(false);
+  // Toasts
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Document preview modal
-  const [previewDoc, setPreviewDoc] = useState<{
-    doc: StudentVaultDocItem;
-    objectUrl: string;
-    contentType: string;
-  } | null>(null);
+  const appDropInputRef = useRef<HTMLInputElement | null>(null);
+  const otherDropInputRef = useRef<HTMLInputElement | null>(null);
+  const slotFileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const pushToast = useCallback((text: string, type: ToastMessage["type"] = "info") => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  const syncProfileState = useCallback((profile: StudentVaultProfileDetail) => {
+    setActiveProfile(profile);
+    setFormState({ ...EMPTY_EXTRACTED_PROFILE, ...(profile.extractedJson || {}) });
+    setStatusValue(profile.status === "verified" ? "verified" : "draft");
+    setFollowUpText(profile.followUp?.text || "");
+    setFollowUpScheduled(profile.followUp?.scheduledAt || "");
+    setProfilesList((prev) => {
+      const summary: StudentVaultSummary = {
+        id: profile.id,
+        studentId: profile.studentId,
+        fullName: profile.fullName,
+        email: profile.email,
+        phone: profile.phone,
+        status: profile.status,
+        docCount: (profile.documents || []).length,
+        readiness: profile.readiness,
+        naDocTypes: profile.naDocTypes,
+        applicationCount: (profile.applicationLogs || []).length,
+        updatedAt: profile.updatedAt,
+      };
+      const exists = prev.some((p) => p.id === profile.id || p.studentId === profile.studentId);
+      if (!exists) return [summary, ...prev];
+      return prev.map((p) =>
+        p.id === profile.id || p.studentId === profile.studentId ? summary : p
+      );
+    });
+  }, []);
 
   const loadProfilesList = useCallback(async () => {
     setLoadingProfiles(true);
@@ -508,124 +758,70 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       setProfilesList(list);
       return list;
     } catch (err: any) {
-      if (err?.code === "UNAUTHORIZED" || err?.code === "INVALID_TOKEN" || err?.code === "HTTP_401") {
+      if (err?.status === 401 || err?.status === 403) {
         setAuthToken(null);
         setIsAuthenticated(false);
+      } else {
+        pushToast(err?.message || "Could not load student vaults.", "error");
       }
       return [];
     } finally {
       setLoadingProfiles(false);
     }
-  }, []);
+  }, [pushToast]);
 
-  const loadStudentVault = useCallback(
-    async (targetId: string) => {
-      setLoading(true);
-      setBanner(null);
-      setQueuedFiles([]);
-      setConfirmDeleteDocId(null);
-      setDocSearch("");
+  const loadStudentDetail = useCallback(
+    async (idToLoad: string) => {
+      if (!idToLoad) return;
+      setLoadingDetail(true);
       try {
-        const searchParams = new URLSearchParams(window.location.search);
-        const profile = await vaultApi.getProfile(targetId, {
-          name: searchParams.get("name") || undefined,
-          email: searchParams.get("email") || undefined,
-          phone: searchParams.get("phone") || undefined,
-        });
-        setActiveProfile(profile);
-        setFormState({ ...EMPTY_EXTRACTED_PROFILE, ...(profile.extractedJson || {}) });
-        setStatusValue(profile.status === "verified" ? "verified" : "draft");
-        await loadProfilesList();
+        const detail = await vaultApi.getProfile(idToLoad);
+        syncProfileState(detail);
       } catch (err: any) {
-        if (err?.code === "UNAUTHORIZED" || err?.code === "INVALID_TOKEN" || err?.code === "HTTP_401") {
+        if (err?.status === 401 || err?.status === 403) {
           setAuthToken(null);
           setIsAuthenticated(false);
         } else {
-          setBanner({ type: "error", text: err?.message || "Failed to load student document vault." });
+          pushToast(err?.message || "Failed to load student vault.", "error");
         }
       } finally {
-        setLoading(false);
+        setLoadingDetail(false);
       }
     },
-    [loadProfilesList]
+    [pushToast, syncProfileState]
   );
 
+  // Initial load on auth
   useEffect(() => {
     if (!isAuthenticated) return;
-    if (studentId) {
-      loadStudentVault(studentId);
-    } else {
-      loadProfilesList().then((list) => {
-        if (list.length > 0 && !activeProfile) {
-          onNavigate(`/admin/students/${encodeURIComponent(list[0].studentId)}/vault`);
-        }
-      });
-    }
-  }, [isAuthenticated, studentId, loadStudentVault, loadProfilesList]);
+    let cancelled = false;
+    (async () => {
+      const list = await loadProfilesList();
+      if (cancelled) return;
+      const targetId = studentId || list[0]?.studentId;
+      if (targetId) {
+        await loadStudentDetail(targetId);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, studentId, loadProfilesList, loadStudentDetail]);
 
+  // Clean up object URL when preview closes
   useEffect(() => {
     return () => {
-      if (previewDoc?.objectUrl) {
-        URL.revokeObjectURL(previewDoc.objectUrl);
-      }
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
-  }, [previewDoc]);
+  }, [previewUrl]);
 
-  const filteredStudents = useMemo(() => {
-    const query = studentSearch.trim().toLowerCase();
-    return profilesList.filter((student) => {
-      if (studentFilter === "verified" && student.status !== "verified") return false;
-      if (studentFilter === "draft" && student.status === "verified") return false;
-      if (!query) return true;
-      return (
-        student.fullName.toLowerCase().includes(query) ||
-        student.studentId.toLowerCase().includes(query) ||
-        (student.email || "").toLowerCase().includes(query)
-      );
-    });
-  }, [profilesList, studentSearch, studentFilter]);
-
-  const applicationDocs = useMemo(
-    () => (activeProfile?.documents || []).filter((d) => isApplicationDocType(d.docType)),
-    [activeProfile]
-  );
-
-  const otherImportantDocs = useMemo(
-    () => (activeProfile?.documents || []).filter((d) => !isApplicationDocType(d.docType)),
-    [activeProfile]
-  );
-
-  const visibleDocs = useMemo(() => {
-    const source = activeTab === "other_docs" ? otherImportantDocs : applicationDocs;
-    const q = docSearch.trim().toLowerCase();
-    if (!q) return source;
-    return source.filter(
-      (doc) =>
-        doc.fileName.toLowerCase().includes(q) ||
-        doc.docType.toLowerCase().includes(q) ||
-        (VAULT_DOC_TYPE_META[doc.docType as VaultDocType]?.label || "").toLowerCase().includes(q)
-    );
-  }, [activeTab, applicationDocs, otherImportantDocs, docSearch]);
-
-  const presentApplicationTypes = useMemo(() => {
-    return new Set(applicationDocs.map((d) => String(d.docType || "").toUpperCase()));
-  }, [applicationDocs]);
-
-  const completedProfileFields = useMemo(() => {
-    const allKeys = PROFILE_FIELD_GROUPS.flatMap((g) => g.fields.map((f) => f.key));
-    const filled = allKeys.filter((k) => String(formState[k] || "").trim().length > 0).length;
-    return { filled, total: allKeys.length };
-  }, [formState]);
-
-  const handleCounselorLogin = async (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
     setLoginLoading(true);
     try {
-      const res = await authApi.login(loginEmail.trim(), loginPassword);
-      setAuthToken(res.token);
+      await authApi.login(loginEmail.trim(), loginPassword);
       setIsAuthenticated(true);
-      setLoginPassword("");
     } catch (err: any) {
       setLoginError(err?.message || "Invalid counselor credentials.");
     } finally {
@@ -633,127 +829,434 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     }
   };
 
-  const addFilesToQueue = (files: FileList | File[]) => {
-    const incoming = Array.from(files).map((file) => ({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      file,
-      docType: autoClassifyDocType(file.name),
+  // Filtered sidebar students
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    return profilesList.filter((s) => {
+      if (studentFilter === "verified" && s.status !== "verified") return false;
+      if (studentFilter === "draft" && s.status !== "draft") return false;
+      if (!q) return true;
+      return (
+        (s.fullName || "").toLowerCase().includes(q) ||
+        (s.studentId || "").toLowerCase().includes(q) ||
+        (s.email || "").toLowerCase().includes(q)
+      );
+    });
+  }, [profilesList, studentSearch, studentFilter]);
+
+  // Derived active student metrics
+  const applicationDocs = useMemo(
+    () => (activeProfile?.documents || []).filter((d) => isApplicationDocType(d.docType)),
+    [activeProfile]
+  );
+
+  const otherDocs = useMemo(() => {
+    const all = (activeProfile?.documents || []).filter((d) => !isApplicationDocType(d.docType));
+    const q = otherDocSearch.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter(
+      (d) =>
+        d.fileName.toLowerCase().includes(q) ||
+        (VAULT_DOC_TYPE_META[d.docType as VaultDocType]?.label || d.docType)
+          .toLowerCase()
+          .includes(q)
+    );
+  }, [activeProfile, otherDocSearch]);
+
+  const allOtherDocsCount = useMemo(
+    () => (activeProfile?.documents || []).filter((d) => !isApplicationDocType(d.docType)).length,
+    [activeProfile]
+  );
+
+  const normalizedApps = useMemo(() => {
+    return (activeProfile?.applicationLogs || []).map((a) => ({
+      ...a,
+      status: normalizeClientAppStatus(a.status),
     }));
-    setQueuedFiles((prev) => [...prev, ...incoming]);
-  };
+  }, [activeProfile]);
 
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      addFilesToQueue(e.dataTransfer.files);
+  const availableCountries = useMemo(() => {
+    const set = new Set<string>(["Germany", "Italy", "UK", "Finland"]);
+    for (const app of normalizedApps) {
+      if (app.country && app.country.trim()) set.add(app.country.trim());
     }
-  };
+    return Array.from(set);
+  }, [normalizedApps]);
 
-  const handleTabSwitch = (nextTab: WorkspaceTab) => {
-    setActiveTab(nextTab);
-    setDocSearch("");
+  const filteredApps = useMemo(() => {
+    if (countryFilter === "ALL") return normalizedApps;
+    return normalizedApps.filter(
+      (a) => (a.country || "Other").toLowerCase() === countryFilter.toLowerCase()
+    );
+  }, [normalizedApps, countryFilter]);
+
+  const kpiStats = useMemo(() => {
+    const total = normalizedApps.length;
+    const underReview = normalizedApps.filter(
+      (a) => a.status === "Forwarded" || a.status === "Under Review"
+    ).length;
+    const offers = normalizedApps.filter(
+      (a) => a.status === "Conditional Offer" || a.status === "Unconditional Offer"
+    ).length;
+    const missingDocs = activeProfile?.readiness?.missingCoreTypes?.length ?? 0;
+    const uniqueCountries = new Set(
+      normalizedApps.map((a) => (a.country || "").trim()).filter(Boolean)
+    ).size;
+
+    // Nearest upcoming deadline among non-rejected applications
+    const nowMs = Date.now() - 24 * 60 * 60 * 1000;
+    const candidates = normalizedApps
+      .filter((a) => a.status !== "Rejected" && a.deadline && a.deadline.trim())
+      .map((a) => ({ app: a, ms: parseDeadlineMs(a.deadline) }));
+
+    const datedUpcoming = candidates
+      .filter((c) => c.ms !== null && c.ms >= nowMs)
+      .sort((a, b) => (a.ms as number) - (b.ms as number));
+
+    const datedAny = candidates
+      .filter((c) => c.ms !== null)
+      .sort((a, b) => (a.ms as number) - (b.ms as number));
+
+    const nearest = datedUpcoming[0]?.app || datedAny[0]?.app || candidates[0]?.app || null;
+
+    return {
+      total,
+      underReview,
+      offers,
+      missingDocs,
+      uniqueCountries,
+      nearest,
+    };
+  }, [normalizedApps, activeProfile]);
+
+  const profileCompletion = useMemo(() => {
+    let filled = 0;
+    for (const group of PROFILE_FIELD_GROUPS) {
+      for (const f of group.fields) {
+        if (String(formState[f.key] || "").trim()) filled += 1;
+      }
+    }
+    const pct =
+      TOTAL_PROFILE_FIELD_COUNT > 0
+        ? Math.round((filled / TOTAL_PROFILE_FIELD_COUNT) * 100)
+        : 0;
+    return { filled, total: TOTAL_PROFILE_FIELD_COUNT, pct };
+  }, [formState]);
+
+  const visaMilestones: VisaMilestones = useMemo(
+    () => activeProfile?.visaMilestones || [false, false, false, false],
+    [activeProfile]
+  );
+
+  const milestonePct = useMemo(() => {
+    const done = visaMilestones.filter(Boolean).length;
+    return Math.round((done / 4) * 100);
+  }, [visaMilestones]);
+
+  // Handlers
+  const handleSelectStudent = (targetStudentId: string) => {
+    if (activeProfile?.studentId === targetStudentId) return;
+    setQueuedFiles([]);
+    setEditingDocId(null);
+    setConfirmDeleteAppId(null);
     setConfirmDeleteDocId(null);
-    if (nextTab === "application_docs" || nextTab === "other_docs") {
-      setQueuedFiles([]);
+    onNavigate(`/admin/students/${encodeURIComponent(targetStudentId)}/vault`);
+    loadStudentDetail(targetStudentId);
+  };
+
+  const handleHeaderStatusChange = async (nextStatus: "draft" | "verified") => {
+    if (!activeProfile) return;
+    setStatusValue(nextStatus);
+    try {
+      const updated = await vaultApi.saveProfile(activeProfile.studentId, {
+        status: nextStatus,
+      });
+      syncProfileState(updated);
+      pushToast(
+        `Student marked as ${nextStatus === "verified" ? "Verified" : "Draft"}.`,
+        "success"
+      );
+    } catch (err: any) {
+      setStatusValue(activeProfile.status);
+      pushToast(err?.message || "Could not update student status.", "error");
     }
   };
 
-  const handleUploadQueued = async () => {
-    if (!activeProfile || queuedFiles.length === 0) return;
-    setUploading(true);
-    setBanner(null);
+  const handleCreateStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newStudentName.trim();
+    if (!cleanName) return;
+    const generatedId =
+      newStudentId.trim() ||
+      `STU-${cleanName.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 10)}-${Date.now()
+        .toString()
+        .slice(-4)}`;
+    setCreatingStudent(true);
+    try {
+      const created = await vaultApi.createProfile({
+        studentId: generatedId,
+        fullName: cleanName,
+        email: newStudentEmail.trim() || undefined,
+        phone: newStudentPhone.trim() || undefined,
+      });
+      syncProfileState(created);
+      setShowNewStudentModal(false);
+      setNewStudentName("");
+      setNewStudentId("");
+      setNewStudentEmail("");
+      setNewStudentPhone("");
+      setActiveTab("overview");
+      onNavigate(`/admin/students/${encodeURIComponent(created.studentId)}/vault`);
+      pushToast(`Created vault for ${created.fullName}.`, "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to create student vault.", "error");
+    } finally {
+      setCreatingStudent(false);
+    }
+  };
+
+  const handleSubmitNewApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProfile || !appUni.trim()) return;
+    setSavingApp(true);
+    try {
+      const updated = await vaultApi.addApplicationLog(activeProfile.studentId, {
+        university: appUni.trim(),
+        program: appProgram.trim(),
+        country: appCountry,
+        intake: appIntake,
+        portalType: appPortalType,
+        deadline: appDeadline.trim(),
+        status: appStatus,
+        portalUrl: appPortalUrl.trim(),
+        notes: appNotes.trim(),
+      });
+      syncProfileState(updated);
+      setShowAddAppModal(false);
+      setAppUni("");
+      setAppProgram("");
+      setAppDeadline("");
+      setAppPortalUrl("");
+      setAppNotes("");
+      setAppStatus("Forwarded");
+      setActiveTab("overview");
+      pushToast(`Logged application for ${appUni.trim()}.`, "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Could not log application.", "error");
+    } finally {
+      setSavingApp(false);
+    }
+  };
+
+  const handleUpdateAppStatus = async (logId: string, nextStatus: ApplicationStatus) => {
+    if (!activeProfile) return;
+    setUpdatingAppId(logId);
+    try {
+      const updated = await vaultApi.updateApplicationLog(activeProfile.studentId, logId, {
+        status: nextStatus,
+      });
+      syncProfileState(updated);
+      pushToast(`Application status updated to ${nextStatus}.`, "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to update application status.", "error");
+    } finally {
+      setUpdatingAppId(null);
+    }
+  };
+
+  const handleDeleteAppLog = async (logId: string) => {
+    if (!activeProfile) return;
+    setUpdatingAppId(logId);
+    try {
+      const updated = await vaultApi.deleteApplicationLog(activeProfile.studentId, logId);
+      syncProfileState(updated);
+      setConfirmDeleteAppId(null);
+      pushToast("Application removed from tracker.", "info");
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to remove application.", "error");
+    } finally {
+      setUpdatingAppId(null);
+    }
+  };
+
+  const handleToggleVisaMilestone = async (index: number) => {
+    if (!activeProfile || savingMilestones) return;
+    const next: VisaMilestones = [...visaMilestones] as VisaMilestones;
+    next[index] = !next[index];
+    setSavingMilestones(true);
+    try {
+      const updated = await vaultApi.saveProfile(activeProfile.studentId, {
+        visaMilestones: next,
+      });
+      syncProfileState(updated);
+      pushToast(
+        `${VISA_MILESTONE_STEPS[index].label} marked as ${next[index] ? "Complete" : "Pending"}.`,
+        "success"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to update visa milestone.", "error");
+    } finally {
+      setSavingMilestones(false);
+    }
+  };
+
+  // Document uploads (slot direct upload + queued batch upload)
+  const uploadFilesForSlot = async (slot: VaultDocType, files: FileList | File[]) => {
+    if (!activeProfile) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setSlotUploading(slot);
     try {
       const payload = await Promise.all(
-        queuedFiles.map(async (q) => ({
-          docType: q.docType,
-          fileName: q.file.name,
-          mimeType: q.file.type || "application/octet-stream",
-          base64Data: await fileToBase64(q.file),
+        list.map(async (f) => ({
+          docType: slot,
+          fileName: f.name,
+          mimeType: f.type || "application/octet-stream",
+          base64Data: await fileToBase64(f),
         }))
       );
-
       const res = await vaultApi.uploadCounselorDocuments(activeProfile.studentId, payload, {
         fullName: activeProfile.fullName,
         email: activeProfile.email || undefined,
         phone: activeProfile.phone || undefined,
       });
-
-      setActiveProfile(res.profile);
-      setQueuedFiles([]);
-      const appCount = res.uploaded.filter((d) => isApplicationDocType(d.docType)).length;
-      const otherCount = res.uploaded.length - appCount;
-      const summaryParts: string[] = [];
-      if (appCount > 0) {
-        summaryParts.push(`${appCount} Application ${appCount === 1 ? "doc" : "docs"}`);
+      if (res.profile) {
+        syncProfileState(res.profile);
       }
-      if (otherCount > 0) {
-        summaryParts.push(`${otherCount} Other Important ${otherCount === 1 ? "doc" : "docs"}`);
-      }
-
-      // Automatically run lightweight instant CV reader when a CV or readable PDF/DOCX/TXT is uploaded
-      const hasReadableCv = res.uploaded.some((d) => {
-        const isCv = String(d.docType || "").toUpperCase() === "CV";
-        const nameLower = String(d.fileName || "").toLowerCase();
-        return (
-          isCv &&
-          (nameLower.endsWith(".pdf") || nameLower.endsWith(".docx") || nameLower.endsWith(".txt"))
-        );
-      });
-
-      let autoReadNote = "";
-      if (hasReadableCv) {
-        try {
-          const qr = await vaultApi.quickReadDocuments(activeProfile.studentId, { overwrite: false });
-          setActiveProfile(qr.profile);
-          setFormState({ ...EMPTY_EXTRACTED_PROFILE, ...(qr.profile.extractedJson || {}) });
-          if (qr.fieldsUpdated.length > 0) {
-            autoReadNote = ` Automatic CV Reader filled ${qr.fieldsUpdated.length} profile fields instantly — review them in AI Profile & Details.`;
-          }
-        } catch {
-          // Non-blocking: upload already succeeded
-        }
-      }
-
-      setBanner({
-        type: "success",
-        text: `Saved ${summaryParts.join(" and ")} for ${res.profile.fullName}. Files were automatically sorted into their respective tabs.${autoReadNote}`,
-      });
-      if (activeTab === "application_docs" && appCount === 0 && otherCount > 0) {
-        setActiveTab("other_docs");
-      } else if (activeTab === "other_docs" && otherCount === 0 && appCount > 0) {
-        setActiveTab("application_docs");
-      }
-      await loadProfilesList();
+      pushToast(
+        `Uploaded ${list.length} file${list.length > 1 ? "s" : ""} to ${VAULT_DOC_TYPE_META[slot].label}.`,
+        "success"
+      );
     } catch (err: any) {
-      setBanner({ type: "error", text: err?.message || "Document upload failed." });
+      pushToast(err?.message || "Document upload failed.", "error");
     } finally {
-      setUploading(false);
+      setSlotUploading(null);
     }
   };
 
-  const handleDeleteDoc = async (doc: StudentVaultDocItem) => {
-    if (!activeProfile) return;
+  const handleQueueFiles = (files: FileList | File[], defaultFolder: "app" | "other") => {
+    const arr = Array.from(files);
+    if (arr.length === 0) return;
+    const nextItems: QueuedUploadFile[] = arr.map((file) => {
+      const auto = autoClassifyDocType(file.name);
+      const docType: VaultDocType =
+        defaultFolder === "other" && isApplicationDocType(auto) ? auto : auto;
+      return {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        docType,
+      };
+    });
+    setQueuedFiles((prev) => [...prev, ...nextItems]);
+  };
+
+  const handleUploadQueue = async () => {
+    if (!activeProfile || queuedFiles.length === 0) return;
+    setUploadingQueue(true);
     try {
-      await vaultApi.deleteCounselorDocument(activeProfile.studentId, doc.id);
-      setActiveProfile((prev) =>
-        prev ? { ...prev, documents: prev.documents.filter((d) => d.id !== doc.id) } : prev
+      const payload = await Promise.all(
+        queuedFiles.map(async (item) => ({
+          docType: item.docType,
+          fileName: item.file.name,
+          mimeType: item.file.type || "application/octet-stream",
+          base64Data: await fileToBase64(item.file),
+        }))
       );
-      setConfirmDeleteDocId(null);
-      setBanner({ type: "info", text: `Removed "${doc.fileName}" from vault.` });
-      await loadProfilesList();
+      const res = await vaultApi.uploadCounselorDocuments(activeProfile.studentId, payload, {
+        fullName: activeProfile.fullName,
+        email: activeProfile.email || undefined,
+        phone: activeProfile.phone || undefined,
+      });
+      if (res.profile) {
+        syncProfileState(res.profile);
+      }
+      const count = queuedFiles.length;
+      setQueuedFiles([]);
+      pushToast(`Uploaded & sorted ${count} document${count > 1 ? "s" : ""}.`, "success");
     } catch (err: any) {
-      setBanner({ type: "error", text: err?.message || "Could not remove document." });
+      pushToast(err?.message || "Failed to upload queued files.", "error");
+    } finally {
+      setUploadingQueue(false);
+    }
+  };
+
+  const handleToggleNaSlot = async (slot: VaultDocType) => {
+    if (!activeProfile) return;
+    const cur = activeProfile.naDocTypes || [];
+    const exists = cur.includes(slot);
+    const next = exists ? cur.filter((d) => d !== slot) : [...cur, slot];
+    try {
+      const updated = await vaultApi.saveProfile(activeProfile.studentId, { naDocTypes: next });
+      syncProfileState(updated);
+      pushToast(
+        exists
+          ? `${VAULT_DOC_TYPE_META[slot].label} restored as required.`
+          : `${VAULT_DOC_TYPE_META[slot].label} marked N/A.`,
+        "info"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Could not update checklist status.", "error");
+    }
+  };
+
+  const handleStartEditDoc = (doc: StudentVaultDocItem) => {
+    setEditingDocId(doc.id);
+    setEditingDocName(doc.fileName);
+    setEditingDocType((doc.docType as VaultDocType) || "OTHER");
+  };
+
+  const handleSaveDocEdit = async (docId: string) => {
+    if (!activeProfile || !editingDocName.trim()) return;
+    setSavingDocEdit(true);
+    try {
+      const res = await vaultApi.updateCounselorDocument(activeProfile.studentId, docId, {
+        fileName: editingDocName.trim(),
+        docType: editingDocType,
+      });
+      if (res.profile) {
+        syncProfileState(res.profile);
+      }
+      setEditingDocId(null);
+      pushToast("Document updated.", "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to update document.", "error");
+    } finally {
+      setSavingDocEdit(false);
+    }
+  };
+
+  const handleDeleteDoc = async (docId: string) => {
+    if (!activeProfile) return;
+    setDeletingDocId(docId);
+    try {
+      await vaultApi.deleteCounselorDocument(activeProfile.studentId, docId);
+      setConfirmDeleteDocId(null);
+      await loadStudentDetail(activeProfile.studentId);
+      pushToast("Document deleted from vault.", "info");
+    } catch (err: any) {
+      pushToast(err?.message || "Could not delete document.", "error");
+    } finally {
+      setDeletingDocId(null);
     }
   };
 
   const handlePreviewDoc = async (doc: StudentVaultDocItem) => {
+    setPreviewDoc(doc);
+    setLoadingPreview(true);
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+    }
     try {
       const { blob, contentType } = await vaultApi.fetchCounselorDocumentBlob(doc.id);
-      const objectUrl = URL.createObjectURL(blob);
-      setPreviewDoc({ doc, objectUrl, contentType });
+      const url = URL.createObjectURL(blob);
+      setPreviewUrl(url);
+      setPreviewMime(contentType || doc.mimeType);
     } catch (err: any) {
-      setBanner({ type: "error", text: err?.message || "Could not load document preview." });
+      pushToast(err?.message || "Could not load document preview.", "error");
+      setPreviewDoc(null);
+    } finally {
+      setLoadingPreview(false);
     }
   };
 
@@ -763,166 +1266,264 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = doc.fileName;
+      a.download = doc.fileName || "document";
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
     } catch (err: any) {
-      setBanner({ type: "error", text: err?.message || "Could not download document." });
+      pushToast(err?.message || "Download failed.", "error");
     }
   };
 
-  const handleQuickReadCv = async (overwrite = false) => {
+  // Profile Auto-Read CV, Gemini AI OCR, Save
+  const handleQuickReadCV = async () => {
     if (!activeProfile) return;
     setQuickReading(true);
-    setBanner(null);
     try {
-      const res = await vaultApi.quickReadDocuments(activeProfile.studentId, { overwrite });
-      setActiveProfile(res.profile);
-      setFormState({ ...EMPTY_EXTRACTED_PROFILE, ...(res.profile.extractedJson || {}) });
-      setStatusValue(res.profile.status);
+      const res = await vaultApi.quickReadDocuments(activeProfile.studentId, { overwrite: false });
+      syncProfileState(res.profile);
       setActiveTab("profile");
-      if (res.documentsProcessed === 0) {
-        setBanner({
-          type: "info",
-          text:
-            res.skippedScannedFiles.length > 0
-              ? `No digital text found (${res.skippedScannedFiles.join(", ")} appear to be scanned images). Click "Extract with Gemini AI" for image/passport OCR.`
-              : "No readable PDF, DOCX, or TXT files found for Quick Read. Upload a digital CV or use Extract with Gemini AI.",
-        });
-      } else {
-        const skippedNote =
-          res.skippedScannedFiles.length > 0
-            ? ` (${res.skippedScannedFiles.length} scanned/image file${res.skippedScannedFiles.length === 1 ? "" : "s"} skipped — use Gemini AI for passport/image OCR.)`
-            : "";
-        setBanner({
-          type: "success",
-          text: `Instant CV Reader parsed ${res.documentsProcessed} document${res.documentsProcessed === 1 ? "" : "s"} (${res.fieldsExtracted} fields detected, ${res.fieldsUpdated.length} fields updated). Review below and click Save & Mark Verified.${skippedNote}`,
-        });
-      }
-      await loadProfilesList();
+      pushToast(
+        `Auto-Read CV filled ${res.fieldsExtracted} field${res.fieldsExtracted === 1 ? "" : "s"} from ${res.documentsProcessed} document${res.documentsProcessed === 1 ? "" : "s"}.`,
+        "success"
+      );
     } catch (err: any) {
-      setBanner({
-        type: "error",
-        text: err?.message || "Quick CV Read failed. Try again or use Extract with Gemini AI.",
-      });
+      pushToast(err?.message || "Auto-Read CV could not extract fields.", "error");
     } finally {
       setQuickReading(false);
     }
   };
 
-  const handleExtractWithGemini = async () => {
+  const handleGeminiExtract = async () => {
     if (!activeProfile) return;
-    setExtracting(true);
-    setBanner(null);
+    setExtractingGemini(true);
     try {
       const res = await vaultApi.extractWithGemini(activeProfile.studentId);
-      setActiveProfile(res.profile);
-      setFormState({ ...EMPTY_EXTRACTED_PROFILE, ...(res.profile.extractedJson || {}) });
-      setStatusValue(res.profile.status);
+      syncProfileState(res.profile);
       setActiveTab("profile");
-      setBanner({
-        type: "success",
-        text: `Gemini extracted structured fields from ${res.documentsProcessed} document${
-          res.documentsProcessed === 1 ? "" : "s"
-        }. Review the fields below and click Save & Mark Verified.`,
-      });
-      await loadProfilesList();
+      pushToast(
+        `Gemini AI OCR processed ${res.documentsProcessed} document${res.documentsProcessed === 1 ? "" : "s"}. Review fields below.`,
+        "success"
+      );
     } catch (err: any) {
-      setBanner({
-        type: "error",
-        text: err?.message || "Gemini extraction failed. Verify GEMINI_API_KEY on the server.",
-      });
+      pushToast(err?.message || "Gemini AI OCR failed.", "error");
     } finally {
-      setExtracting(false);
+      setExtractingGemini(false);
     }
   };
 
-  const handleSaveProfile = async (nextStatus: "draft" | "verified") => {
+  const handleSaveProfile = async (nextStatus?: "draft" | "verified") => {
     if (!activeProfile) return;
-    setSaving(true);
-    setBanner(null);
+    setSavingProfile(true);
+    try {
+      const targetStatus = nextStatus || statusValue;
+      const updated = await vaultApi.saveProfile(activeProfile.studentId, {
+        fullName: formState.fullName.trim() || activeProfile.fullName,
+        email: formState.email.trim() || activeProfile.email,
+        phone: formState.phone.trim() || activeProfile.phone,
+        status: targetStatus,
+        extractedJson: formState,
+      });
+      syncProfileState(updated);
+      pushToast(
+        targetStatus === "verified"
+          ? "Profile saved & marked Verified for Extension AutoFill."
+          : "Student profile changes saved.",
+        "success"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to save profile changes.", "error");
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  // Timeline & Follow-Up handlers
+  const handleAddTimelineNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProfile || !noteText.trim()) return;
+    setSavingNote(true);
+    try {
+      const updated = await vaultApi.addTimelineNote(activeProfile.studentId, {
+        tag: noteTag,
+        text: noteText.trim(),
+      });
+      syncProfileState(updated);
+      setNoteText("");
+      pushToast("Counselor note logged to timeline.", "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to add counselor note.", "error");
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleSaveFollowUp = async (override?: { text: string; scheduledAt: string }) => {
+    if (!activeProfile) return;
+    const text = (override ? override.text : followUpText).trim();
+    const scheduledAt = (override ? override.scheduledAt : followUpScheduled).trim();
+    setSavingFollowUp(true);
     try {
       const updated = await vaultApi.saveProfile(activeProfile.studentId, {
-        fullName: formState.fullName || activeProfile.fullName,
-        email: formState.email || activeProfile.email,
-        phone: formState.phone || activeProfile.phone,
-        extractedJson: formState,
-        status: nextStatus,
+        followUp: text || scheduledAt ? { text, scheduledAt } : null,
       });
-      setActiveProfile(updated);
-      setStatusValue(updated.status);
-      setBanner({
-        type: "success",
-        text:
-          nextStatus === "verified"
-            ? `${updated.fullName}'s profile is saved and marked Verified for Chrome Extension sync.`
-            : `Draft changes saved for ${updated.fullName}.`,
-      });
-      await loadProfilesList();
+      syncProfileState(updated);
+      pushToast("Follow-up reminder saved.", "success");
     } catch (err: any) {
-      setBanner({ type: "error", text: err?.message || "Could not save profile changes." });
+      pushToast(err?.message || "Failed to save follow-up reminder.", "error");
     } finally {
-      setSaving(false);
+      setSavingFollowUp(false);
     }
   };
 
-  const handleCreateNewVault = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = newFullName.trim();
-    if (!cleanName) return;
-    setCreatingVault(true);
-    const slugId =
-      newStudentId.trim() ||
-      `STU-${cleanName.replace(/[^a-z0-9]/gi, "").slice(0, 10).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+  const handleSnoozeFollowUp = () => {
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    tomorrow.setHours(10, 0, 0, 0);
+    const formatted = tomorrow.toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    const nextText =
+      followUpText.trim() ||
+      (kpiStats.nearest
+        ? `Follow up on ${kpiStats.nearest.university} deadline (${kpiStats.nearest.deadline}).`
+        : "Follow up with student on missing application documents.");
+    setFollowUpText(nextText);
+    setFollowUpScheduled(formatted);
+    handleSaveFollowUp({ text: nextText, scheduledAt: formatted });
+  };
+
+  // Copy & Quick Actions
+  const copyToClipboard = async (value: string, label: string) => {
     try {
-      const created = await vaultApi.createProfile({
-        studentId: slugId,
-        fullName: cleanName,
-        email: newEmail.trim() || undefined,
-        phone: newPhone.trim() || undefined,
-      });
-      setShowCreateModal(false);
-      setNewStudentId("");
-      setNewFullName("");
-      setNewEmail("");
-      setNewPhone("");
-      onNavigate(`/admin/students/${encodeURIComponent(created.studentId)}/vault`);
-    } catch (err: any) {
-      setBanner({ type: "error", text: err?.message || "Could not create student vault." });
-    } finally {
-      setCreatingVault(false);
+      await navigator.clipboard.writeText(value);
+      pushToast(`${label} copied to clipboard.`, "success");
+    } catch {
+      pushToast("Could not access clipboard automatically.", "error");
     }
   };
 
+  const getStudentUploadPortalUrl = () => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return `${origin}/my-documents`;
+  };
+
+  const openWhatsAppComposer = () => {
+    if (!activeProfile) return;
+    const missingLabels = (activeProfile.readiness?.missingCoreTypes || []).map(
+      (t) => VAULT_DOC_TYPE_META[t]?.label || t
+    );
+    const portalLink = getStudentUploadPortalUrl();
+    const missingSection =
+      missingLabels.length > 0
+        ? `To proceed with your university applications, please upload the following pending documents:\n${missingLabels
+            .map((m) => `• ${m}`)
+            .join("\n")}`
+        : "Your core application documents are complete! Please let us know if you have any updated documents to share.";
+    const body = `Assalam-o-Alaikum ${activeProfile.fullName},\n\nThis is your counselor from UniHelp Consultants.\n\n${missingSection}\n\nUpload directly to your Student Document Portal:\n${portalLink}\n(Use your registered email: ${activeProfile.email || "your email"})\n\nBest regards,\nUniHelp Consultants`;
+    const cleanPhone = String(activeProfile.phone || formState.phone || "").replace(/[^\d]/g, "");
+    const waHref = cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(body)}`
+      : `https://wa.me/?text=${encodeURIComponent(body)}`;
+
+    setComposer({
+      mode: "whatsapp",
+      title: "Request Missing Docs (WhatsApp)",
+      recipientLabel: activeProfile.phone || formState.phone || "Student WhatsApp",
+      body,
+      href: waHref,
+    });
+  };
+
+  const openEmailComposer = () => {
+    if (!activeProfile) return;
+    const subject = `Application Status Update — ${activeProfile.fullName} (UniHelp Consultants)`;
+    const appLines =
+      normalizedApps.length > 0
+        ? normalizedApps
+            .map(
+              (a, i) =>
+                `${i + 1}. ${a.university}${a.program ? ` (${a.program})` : ""} — Status: ${a.status}${
+                  a.deadline ? ` | Deadline: ${a.deadline}` : ""
+                }`
+            )
+            .join("\n")
+        : "We are preparing your university application shortlist and verifying your documents.";
+    const body = `Dear ${activeProfile.fullName},\n\nHere is the latest update on your university applications with UniHelp Consultants:\n\n${appLines}\n\nDocument Readiness: ${activeProfile.readiness?.readyCount ?? 0} of ${activeProfile.readiness?.applicableCount ?? CORE_APPLICATION_DOC_TYPES.length} core documents ready.\nStudent Upload Portal: ${getStudentUploadPortalUrl()}\n\nPlease reply if you have any questions.\n\nWarm regards,\nUniHelp Consultants`;
+    const mailHref = `mailto:${encodeURIComponent(
+      activeProfile.email || formState.email || ""
+    )}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+    setComposer({
+      mode: "email",
+      title: "Send Status Update Email",
+      recipientLabel: activeProfile.email || formState.email || "No student email on file",
+      subject,
+      body,
+      href: mailHref,
+    });
+  };
+
+  const handleExportDossierPdf = () => {
+    if (!activeProfile) return;
+    try {
+      downloadStudentDossierPdf({
+        ...activeProfile,
+        extractedJson: formState,
+      });
+      pushToast(`Downloaded Student Dossier PDF for ${activeProfile.fullName}.`, "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Failed to generate Dossier PDF.", "error");
+    }
+  };
+
+  const toggleAllGroups = (open: boolean) => {
+    const next: Record<string, boolean> = {};
+    for (const g of PROFILE_FIELD_GROUPS) next[g.id] = open;
+    setExpandedGroups(next);
+  };
+
+  // ============================================
+  // UNAUTHENTICATED COUNSELOR LOGIN VIEW
+  // ============================================
   if (!isAuthenticated) {
     return (
-      <div className="min-h-screen bg-slate-50 pt-32 sm:pt-36 pb-16 px-4">
-        <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-xl p-8 shadow-sm">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="h-10 w-10 rounded-lg bg-[#1E3A8A] text-[#EAB308] flex items-center justify-center">
-              <Lock className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="font-display font-bold text-lg text-slate-900">
-                Counselor Sign In Required
-              </h1>
-              <p className="text-xs text-slate-500">
-                Authenticate to access the Student Document Vault
-              </p>
+      <div className="min-h-screen bg-[#F4F6FA] flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="bg-gradient-to-r from-[#1E3A8A] to-[#1D4ED8] px-6 py-6 text-white">
+            <button
+              type="button"
+              onClick={() => onNavigate("/admin")}
+              className="inline-flex items-center gap-1.5 text-xs text-blue-200 hover:text-white mb-3 transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Admin Portal
+            </button>
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center text-[#FACC15]">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h1 className="text-lg font-bold tracking-tight">Counselor Workspace Sign In</h1>
+                <p className="text-xs text-blue-100">
+                  Access Student Document Vault & Applications Tracker
+                </p>
+              </div>
             </div>
           </div>
-
-          {loginError && (
-            <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
-              {loginError}
-            </div>
-          )}
-
-          <form onSubmit={handleCounselorLogin} className="space-y-4">
+          <form onSubmit={handleLoginSubmit} className="p-6 space-y-4">
+            {loginError && (
+              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{loginError}</span>
+              </div>
+            )}
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Counselor Email
               </label>
               <input
@@ -930,313 +1531,295 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                 required
                 value={loginEmail}
                 onChange={(e) => setLoginEmail(e.target.value)}
-                placeholder="shaka.ahmadd@gmail.com"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]"
+                placeholder="admin@unihelpconsultants.com"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Password
+              </label>
               <input
                 type="password"
                 required
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Enter counselor password"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]"
+                placeholder="••••••••"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100"
               />
             </div>
             <button
               type="submit"
               disabled={loginLoading}
-              className="w-full py-2.5 px-4 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white font-semibold text-sm transition cursor-pointer disabled:opacity-60"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white font-semibold text-sm py-2.5 transition disabled:opacity-60"
             >
-              {loginLoading ? "Signing in..." : "Sign In to Vault"}
+              {loginLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+              Sign In to Workspace
             </button>
           </form>
-
-          <button
-            type="button"
-            onClick={() => onNavigate("/admin")}
-            className="mt-4 w-full text-center text-xs font-medium text-slate-500 hover:text-[#1E3A8A] cursor-pointer"
-          >
-            Return to Admin Console
-          </button>
         </div>
       </div>
     );
   }
 
+  // ============================================
+  // MAIN COUNSELOR WORKSPACE
+  // ============================================
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pt-32 sm:pt-36 pb-20 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-[1440px] mx-auto space-y-5">
-        {/* Compact Top Workspace Header */}
-        <div className="bg-[#1E3A8A] text-white rounded-xl border border-blue-900 px-6 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 text-xs text-blue-200">
+    <div className="min-h-screen bg-[#F4F6FA] text-slate-900 flex flex-col">
+      {/* ==================== TOP BRAND HEADER BAR ==================== */}
+      <header className="px-3 sm:px-6 pt-3 sm:pt-4">
+        <div className="max-w-[1600px] mx-auto bg-gradient-to-r from-[#1E3A8A] via-[#1E3A8A] to-[#1D4ED8] text-white rounded-2xl shadow-md px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          {/* Left: Breadcrumb & Active Student Identity */}
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-xs sm:text-sm text-blue-200 mb-1">
               <button
                 type="button"
                 onClick={() => onNavigate("/admin")}
-                className="inline-flex items-center gap-1.5 hover:text-[#EAB308] transition cursor-pointer font-medium whitespace-nowrap"
+                className="hover:text-white transition inline-flex items-center gap-1"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <ArrowLeft className="w-3.5 h-3.5" />
                 Admin Dashboard
               </button>
-              <span aria-hidden="true">/</span>
-              <span className="text-blue-100">Student Document Vault</span>
+              <span className="opacity-60">/</span>
+              <span className="text-white/95 font-medium">Student Document Vault</span>
             </div>
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <h1 className="font-display font-bold text-xl sm:text-2xl tracking-tight text-white truncate">
-                {activeProfile ? activeProfile.fullName : "Student Document Vault"}
-              </h1>
-              {activeProfile && (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-blue-200 tabular-nums">
-                  <span className="font-mono text-blue-100">{activeProfile.studentId}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeProfile.email || "No email on file"}</span>
-                  <span aria-hidden="true">·</span>
-                  <span
-                    className={
-                      statusValue === "verified" ? "text-[#EAB308] font-semibold" : "text-blue-200"
-                    }
-                  >
-                    {statusValue === "verified" ? "Verified" : "Draft"}
+
+            {activeProfile ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <h1 className="text-xl sm:text-2xl font-bold tracking-tight truncate">
+                  {activeProfile.fullName}
+                </h1>
+                <span className="text-xs sm:text-sm font-mono bg-white/10 border border-white/15 px-2 py-0.5 rounded-md text-blue-100">
+                  {activeProfile.studentId}
+                </span>
+                {activeProfile.email && (
+                  <span className="text-xs sm:text-sm text-blue-100 truncate">
+                    {activeProfile.email}
                   </span>
-                </div>
-              )}
-            </div>
+                )}
+                <select
+                  aria-label="Student verification status"
+                  value={statusValue}
+                  onChange={(e) =>
+                    handleHeaderStatusChange(e.target.value as "draft" | "verified")
+                  }
+                  className={`text-xs font-semibold rounded-full px-2.5 py-0.5 border focus:outline-none focus:ring-2 focus:ring-[#FACC15] cursor-pointer ${
+                    statusValue === "verified"
+                      ? "bg-emerald-400/20 text-emerald-200 border-emerald-300/40"
+                      : "bg-amber-400/20 text-amber-200 border-amber-300/40"
+                  }`}
+                >
+                  <option value="verified" className="text-slate-900 bg-white">
+                    ● Verified
+                  </option>
+                  <option value="draft" className="text-slate-900 bg-white">
+                    ● Draft
+                  </option>
+                </select>
+              </div>
+            ) : (
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
+                Counselor Workspace & Student Vault
+              </h1>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Right: 4 Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={!activeProfile}
+              onClick={() => setShowAddAppModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs sm:text-sm font-semibold shadow-sm transition active:scale-[0.98] disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4" />
+              Forward New Application
+            </button>
             <button
               type="button"
               onClick={() => onNavigate("/admin/extension-settings")}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/15 transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs sm:text-sm font-medium transition"
             >
-              <Puzzle className="h-3.5 w-3.5 text-[#EAB308]" />
-              Extension &amp; Sync
+              <Puzzle className="w-4 h-4 text-blue-200" />
+              Extension & Sync
             </button>
-
             <button
               type="button"
-              onClick={() => handleQuickReadCv(false)}
-              disabled={quickReading || !activeProfile || activeProfile.documents.length === 0}
-              title="Instant lightweight CV & PDF/DOCX reader (works immediately with zero API quota)"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-[#1E3A8A] hover:bg-blue-50 text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+              disabled={!activeProfile || quickReading}
+              onClick={handleQuickReadCV}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-blue-50 text-[#1E3A8A] text-xs sm:text-sm font-semibold shadow-sm transition active:scale-[0.98] disabled:opacity-50"
             >
               {quickReading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
               ) : (
-                <Zap className="h-3.5 w-3.5 text-amber-500" />
+                <Zap className="w-4 h-4 text-amber-500" />
               )}
-              {quickReading ? "Reading CV..." : "Auto-Read CV"}
+              Auto-Read CV
             </button>
-
             <button
               type="button"
-              onClick={handleExtractWithGemini}
-              disabled={extracting || !activeProfile || activeProfile.documents.length === 0}
-              title="Deep OCR & multi-document extraction with Gemini AI (best for scanned passports & transcripts)"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAB308] hover:bg-[#CA8A04] text-[#1E3A8A] text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+              disabled={!activeProfile || extractingGemini}
+              onClick={handleGeminiExtract}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs sm:text-sm font-bold shadow-sm transition active:scale-[0.98] disabled:opacity-50"
             >
-              {extracting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {extractingGemini ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="w-4 h-4" />
               )}
-              {extracting ? "Extracting..." : "Gemini AI OCR"}
+              Gemini AI OCR
             </button>
           </div>
         </div>
+      </header>
 
-        {/* Feedback Banner */}
-        {banner && (
-          <div
-            className={`px-4 py-3.5 rounded-xl border text-sm flex items-start justify-between gap-3 ${
-              banner.type === "success"
-                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
-                : banner.type === "error"
-                ? "bg-red-50 border-red-200 text-red-900"
-                : "bg-blue-50 border-blue-200 text-[#1E3A8A]"
-            }`}
-          >
-            <div className="flex items-start gap-2.5">
-              {banner.type === "success" ? (
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0" />
-              ) : (
-                <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-              )}
-              <span>{banner.text}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              className="text-current opacity-60 hover:opacity-100 cursor-pointer"
-              aria-label="Dismiss message"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-
-        {/* Two-Pane SaaS Workspace: Left Student Directory + Right Tabbed Student Workspace */}
-        <div className="flex flex-col lg:flex-row gap-6 items-start">
-          {/* LEFT PANEL: All Students Directory */}
-          <aside className="w-full lg:w-[300px] xl:w-[320px] shrink-0 bg-white border border-slate-200 rounded-xl overflow-hidden lg:sticky lg:top-28">
-            <div className="p-4 border-b border-slate-200 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Users className="h-4 w-4 text-[#1E3A8A] shrink-0" />
-                  <h2 className="font-display font-bold text-sm text-slate-900 truncate">
-                    All Students
-                  </h2>
-                  <span className="text-xs text-slate-500 tabular-nums">
-                    ({profilesList.length})
+      {/* ==================== MAIN WORKSPACE LAYOUT ==================== */}
+      <main className="max-w-[1600px] w-full mx-auto px-3 sm:px-6 py-4 flex-1 flex flex-col lg:flex-row gap-4 sm:gap-5">
+        {/* ==================== LEFT STICKY SIDEBAR ==================== */}
+        <aside className="w-full lg:w-[300px] xl:w-[312px] shrink-0 flex flex-col gap-4 lg:sticky lg:top-4 lg:self-start">
+          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden flex flex-col">
+            {/* Sidebar Header */}
+            <div className="p-4 border-b border-slate-100">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2 text-slate-800 font-bold text-sm">
+                  <Users className="w-4 h-4 text-[#1E3A8A]" />
+                  <span>
+                    All Students{" "}
+                    <span className="text-slate-400 font-medium tabular-nums">
+                      ({profilesList.length})
+                    </span>
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  New
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => loadProfilesList()}
+                    title="Refresh students"
+                    className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-slate-100 transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingProfiles ? "animate-spin" : ""}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewStudentModal(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    New
+                  </button>
+                </div>
               </div>
 
               {/* Search Input */}
-              <div className="relative">
-                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <div className="relative mb-3">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={studentSearch}
                   onChange={(e) => setStudentSearch(e.target.value)}
                   placeholder="Search student name or ID..."
-                  aria-label="Search students"
-                  className="w-full pl-8 pr-8 py-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
+                  className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition"
                 />
-                {studentSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setStudentSearch("")}
-                    aria-label="Clear search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
               </div>
 
-              {/* Segmented Filter */}
-              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
-                {(
-                  [
-                    { id: "all", label: "All" },
-                    { id: "verified", label: "Verified" },
-                    { id: "draft", label: "Draft" },
-                  ] as const
-                ).map((item) => (
+              {/* Filter Tabs */}
+              <div className="grid grid-cols-3 bg-slate-100 p-1 rounded-xl text-xs font-medium">
+                {(["all", "verified", "draft"] as const).map((f) => (
                   <button
-                    key={item.id}
+                    key={f}
                     type="button"
-                    onClick={() => setStudentFilter(item.id)}
-                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
-                      studentFilter === item.id
-                        ? "bg-white text-[#1E3A8A] font-semibold shadow-xs"
+                    onClick={() => setStudentFilter(f)}
+                    className={`py-1.5 rounded-lg capitalize transition ${
+                      studentFilter === f
+                        ? "bg-white text-[#1E3A8A] shadow-sm font-semibold"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
                   >
-                    {item.label}
+                    {f}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Scrollable Student List */}
-            <div className="max-h-[300px] lg:max-h-[calc(100vh-300px)] overflow-y-auto divide-y divide-slate-100">
+            {/* Clickable Student List */}
+            <div className="divide-y divide-slate-100 max-h-[390px] overflow-y-auto">
               {loadingProfiles && profilesList.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
-                  <Loader2 className="h-4 w-4 animate-spin text-[#1E3A8A]" />
-                  <span>Loading students...</span>
+                <div className="p-6 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#1E3A8A]" />
+                  Loading student vaults...
                 </div>
               ) : filteredStudents.length === 0 ? (
-                <div className="p-6 text-center space-y-2">
-                  <p className="text-xs font-medium text-slate-700">
-                    {profilesList.length === 0
-                      ? "No students in vault yet"
-                      : "No students match your filter"}
-                  </p>
-                  {profilesList.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowCreateModal(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add First Student
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStudentSearch("");
-                        setStudentFilter("all");
-                      }}
-                      className="text-xs font-semibold text-[#1E3A8A] hover:underline cursor-pointer"
-                    >
-                      Reset filters
-                    </button>
-                  )}
+                <div className="p-6 text-center text-xs text-slate-500 space-y-2">
+                  <p>No matching students found.</p>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewStudentModal(true)}
+                    className="text-[#1E3A8A] font-semibold hover:underline"
+                  >
+                    + Create a student vault
+                  </button>
                 </div>
               ) : (
-                filteredStudents.map((student) => {
-                  const isSelected = activeProfile?.studentId === student.studentId;
+                filteredStudents.map((s) => {
+                  const isActive =
+                    activeProfile?.studentId === s.studentId || activeProfile?.id === s.id;
+                  const ready = s.readiness?.readyCount ?? 0;
+                  const applicable = s.readiness?.applicableCount ?? CORE_APPLICATION_DOC_TYPES.length;
+                  const pct = applicable > 0 ? Math.round((ready / applicable) * 100) : 100;
                   return (
                     <button
-                      key={student.id}
+                      key={s.id}
                       type="button"
-                      onClick={() =>
-                        onNavigate(`/admin/students/${encodeURIComponent(student.studentId)}/vault`)
-                      }
-                      className={`w-full text-left px-4 py-3 flex items-center gap-3 transition cursor-pointer ${
-                        isSelected
-                          ? "bg-[#1E3A8A]/[0.07]"
-                          : "hover:bg-slate-50"
+                      onClick={() => handleSelectStudent(s.studentId)}
+                      className={`w-full text-left px-4 py-3 transition border-l-4 ${
+                        isActive
+                          ? "bg-blue-50/75 border-l-[#1E3A8A]"
+                          : "bg-white hover:bg-slate-50 border-l-transparent"
                       }`}
                     >
-                      <div
-                        className={`h-9 w-9 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-                          isSelected
-                            ? "bg-[#1E3A8A] text-[#EAB308]"
-                            : "bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        {getStudentInitials(student.fullName)}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p
-                          className={`text-sm truncate ${
-                            isSelected
-                              ? "font-bold text-[#1E3A8A]"
-                              : "font-semibold text-slate-900"
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p
+                            className={`text-xs font-bold truncate ${
+                              isActive ? "text-[#1E3A8A]" : "text-slate-900"
+                            }`}
+                          >
+                            {s.fullName}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                            {s.studentId}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                            s.status === "verified"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-amber-50 text-amber-800 border-amber-200"
                           }`}
                         >
-                          {student.fullName}
-                        </p>
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                          <span>
-                            {student.docCount} {student.docCount === 1 ? "file" : "files"}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={
-                              student.status === "verified"
-                                ? "text-emerald-700 font-medium"
-                                : "text-slate-500"
-                            }
-                          >
-                            {student.status === "verified" ? "Verified" : "Draft"}
-                          </span>
-                        </div>
+                          {s.status === "verified" ? "Verified" : "Draft"}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 mt-2 tabular-nums">
+                        <span className="font-semibold text-[#1E3A8A]">
+                          {s.applicationCount ?? 0} apps
+                        </span>
+                        <span>
+                          {s.docCount} {s.docCount === 1 ? "file" : "files"}
+                        </span>
+                        <span>
+                          Core {ready}/{applicable}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden mt-1.5">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            pct === 100 ? "bg-emerald-500" : "bg-[#1D4ED8]"
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
                       </div>
                     </button>
                   );
@@ -1244,724 +1827,1720 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
               )}
             </div>
 
-            {/* Counselor Chrome Extension Download & Portal Sync Footer */}
-            <div className="p-3.5 border-t border-slate-200 bg-slate-50 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <div className="h-7 w-7 rounded-md bg-[#1E3A8A] text-[#EAB308] flex items-center justify-center shrink-0">
-                  <Puzzle className="h-3.5 w-3.5" />
+            {/* Bottom: AutoFill Chrome Extension Card */}
+            <div className="p-3.5 bg-slate-50/90 border-t border-slate-200/80">
+              <div className="flex items-start gap-2.5 mb-3">
+                <div className="w-9 h-9 rounded-xl bg-[#1E3A8A] text-[#FACC15] flex items-center justify-center shrink-0 shadow-sm">
+                  <Puzzle className="w-5 h-5" />
                 </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900 truncate">AutoFill Chrome Extension</p>
-                  <p className="text-[11px] text-slate-500 truncate">Download &amp; sync with portal</p>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-800">AutoFill Chrome Extension</h4>
+                  <p className="text-[11px] text-slate-500">v2.0 · Download & sync with portal</p>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-2 gap-2">
                 <a
                   href="/downloads/unihelp-autofill-extension.zip"
                   download="unihelp-autofill-extension.zip"
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#EAB308] hover:bg-amber-400 text-[#1E3A8A] text-[11px] font-bold transition"
+                  className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs font-bold shadow-sm transition"
                 >
-                  <Download className="h-3 w-3" />
-                  <span>Download .zip</span>
+                  <Download className="w-3.5 h-3.5" />
+                  Download .zip
                 </a>
                 <button
                   type="button"
                   onClick={() => onNavigate("/admin/extension-settings")}
-                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-[11px] font-semibold transition cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition"
                 >
-                  <KeyRound className="h-3 w-3 text-[#EAB308]" />
-                  <span>Sync Token</span>
+                  <KeyRound className="w-3.5 h-3.5 text-[#FACC15]" />
+                  Sync Token
                 </button>
               </div>
             </div>
-          </aside>
+          </div>
+        </aside>
 
-          {/* RIGHT MAIN WORKSPACE */}
-          <section className="flex-1 min-w-0 w-full">
-            {loading ? (
-              <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-500 flex flex-col items-center gap-3">
-                <Loader2 className="h-6 w-6 animate-spin text-[#1E3A8A]" />
-                <span className="text-sm">Loading student vault...</span>
-              </div>
-            ) : !activeProfile ? (
-              <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-4">
-                <FolderOpen className="h-10 w-10 text-slate-400 mx-auto" />
-                <div>
-                  <h2 className="font-display font-bold text-lg text-slate-900">
-                    Select or Create a Student Vault
-                  </h2>
-                  <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-                    Choose a student from the left panel or add a new student to organize their application files, important personal documents, and verified profile details.
+        {/* ==================== RIGHT MAIN WORKSPACE ==================== */}
+        <section className="flex-1 min-w-0 flex flex-col gap-4">
+          {loadingDetail && !activeProfile ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-16 text-center flex flex-col items-center gap-3">
+              <Loader2 className="w-7 h-7 animate-spin text-[#1E3A8A]" />
+              <p className="text-sm font-semibold text-slate-700">Loading student workspace...</p>
+            </div>
+          ) : !activeProfile ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-14 text-center space-y-3">
+              <FolderOpen className="w-10 h-10 text-slate-300 mx-auto" />
+              <h2 className="text-base font-bold text-slate-800">No Student Selected</h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Select a student from the left sidebar or create a new Student Document Vault to
+                manage applications, documents, AI profile fields, and timeline notes.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowNewStudentModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold"
+              >
+                <UserPlus className="w-4 h-4" />
+                Create New Student Vault
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* 1. 5-CARD DYNAMIC KPI SUMMARY STRIP */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
+                {/* Total Forwarded */}
+                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-3.5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-1.5">
+                    <span>Total Forwarded</span>
+                    <span className="w-7 h-7 rounded-lg bg-blue-50 text-[#1D4ED8] flex items-center justify-center">
+                      <Send className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-2xl font-extrabold text-slate-900">
+                      {kpiStats.total}
+                    </span>
+                    <span className="text-xs text-slate-500 font-medium">Total</span>
+                  </div>
+                  <p className="text-[11px] text-blue-700 font-medium mt-1">
+                    {kpiStats.uniqueCountries > 0
+                      ? `Across ${kpiStats.uniqueCountries} ${
+                          kpiStats.uniqueCountries === 1 ? "country" : "countries"
+                        }`
+                      : "Log university portals"}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(true)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-sm font-semibold transition cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" />
-                  Create Student Vault
-                </button>
+
+                {/* Under Review */}
+                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-3.5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-1.5">
+                    <span>Under Review</span>
+                    <span className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+                      <Clock className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-2xl font-extrabold text-slate-900">
+                      {kpiStats.underReview}
+                    </span>
+                    <span className="text-xs text-amber-600 font-medium">Pending</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">Forwarded / Review</p>
+                </div>
+
+                {/* Offers Received */}
+                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-3.5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-1.5">
+                    <span>Offers Received</span>
+                    <span className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-2xl font-extrabold text-emerald-700">
+                      {kpiStats.offers}
+                    </span>
+                    <span className="text-xs text-emerald-600 font-medium">Admits</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">Cond. / Uncond.</p>
+                </div>
+
+                {/* Missing Docs */}
+                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-3.5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-1.5">
+                    <span>Missing Docs</span>
+                    <span className="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5 tabular-nums">
+                    <span
+                      className={`text-2xl font-extrabold ${
+                        kpiStats.missingDocs > 0 ? "text-rose-600" : "text-emerald-700"
+                      }`}
+                    >
+                      {kpiStats.missingDocs}
+                    </span>
+                    <span
+                      className={`text-xs font-medium ${
+                        kpiStats.missingDocs > 0 ? "text-rose-500" : "text-emerald-600"
+                      }`}
+                    >
+                      {kpiStats.missingDocs > 0 ? "Action" : "Ready"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("application_docs")}
+                    className="text-left text-[11px] text-rose-600 hover:underline font-medium mt-1"
+                  >
+                    View checklist →
+                  </button>
+                </div>
+
+                {/* Nearest Upcoming Deadline */}
+                <div className="col-span-2 sm:col-span-1 bg-gradient-to-br from-[#1E3A8A] to-[#1D4ED8] text-white rounded-2xl shadow-sm p-3.5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between text-xs font-medium text-blue-200 mb-1.5">
+                    <span>Nearest Deadline</span>
+                    <span className="w-7 h-7 rounded-lg bg-white/15 text-[#FACC15] flex items-center justify-center">
+                      <Calendar className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="text-lg font-extrabold text-[#FACC15] leading-tight truncate tabular-nums">
+                    {kpiStats.nearest?.deadline || "No deadlines"}
+                  </div>
+                  <p className="text-[11px] text-blue-100 truncate mt-1">
+                    {kpiStats.nearest
+                      ? `${kpiStats.nearest.university}${
+                          kpiStats.nearest.program ? ` – ${kpiStats.nearest.program}` : ""
+                        }`
+                      : "Add application to track"}
+                  </p>
+                </div>
               </div>
-            ) : (
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                {/* Workspace Tab Bar */}
-                <div className="border-b border-slate-200 px-4 sm:px-6 pt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-slate-50/60">
-                  <div className="flex items-center gap-1 overflow-x-auto" role="tablist">
+
+              {/* 2. MAIN WORKSPACE CARD (5 Tabs + Content) */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden flex flex-col">
+                {/* Tab Bar */}
+                <div className="border-b border-slate-200 px-3 sm:px-5 flex flex-wrap items-center justify-between gap-2 bg-white">
+                  <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto">
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={activeTab === "application_docs"}
-                      onClick={() => handleTabSwitch("application_docs")}
-                      className={`inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
-                        activeTab === "application_docs"
-                          ? "border-[#1E3A8A] text-[#1E3A8A]"
+                      onClick={() => setActiveTab("overview")}
+                      className={`whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 border-b-2 transition ${
+                        activeTab === "overview"
+                          ? "border-[#1E3A8A] text-[#1E3A8A] font-semibold"
                           : "border-transparent text-slate-600 hover:text-slate-900"
                       }`}
                     >
-                      <FolderOpen className="h-4 w-4" />
-                      <span>Application Documents</span>
-                      <span className="text-xs font-mono tabular-nums text-slate-500">
+                      <ClipboardList className="w-4 h-4" />
+                      Overview & Applications
+                      <span className="ml-0.5 text-xs px-1.5 py-0.5 rounded-full bg-blue-50 text-[#1E3A8A] tabular-nums">
+                        {normalizedApps.length}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("application_docs")}
+                      className={`whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 border-b-2 transition ${
+                        activeTab === "application_docs"
+                          ? "border-[#1E3A8A] text-[#1E3A8A] font-semibold"
+                          : "border-transparent text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <FolderOpen className="w-4 h-4" />
+                      Application Documents
+                      <span className="ml-0.5 text-xs text-slate-400 tabular-nums">
                         ({applicationDocs.length})
                       </span>
                     </button>
 
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={activeTab === "other_docs"}
-                      onClick={() => handleTabSwitch("other_docs")}
-                      className={`inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      onClick={() => setActiveTab("other_docs")}
+                      className={`whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 border-b-2 transition ${
                         activeTab === "other_docs"
-                          ? "border-[#1E3A8A] text-[#1E3A8A]"
+                          ? "border-[#1E3A8A] text-[#1E3A8A] font-semibold"
                           : "border-transparent text-slate-600 hover:text-slate-900"
                       }`}
                     >
-                      <FolderArchive className="h-4 w-4" />
-                      <span>Other Important Docs</span>
-                      <span className="text-xs font-mono tabular-nums text-slate-500">
-                        ({otherImportantDocs.length})
+                      <FolderArchive className="w-4 h-4" />
+                      Other Important Docs
+                      <span className="ml-0.5 text-xs text-slate-400 tabular-nums">
+                        ({allOtherDocsCount})
                       </span>
                     </button>
 
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={activeTab === "profile"}
-                      onClick={() => handleTabSwitch("profile")}
-                      className={`inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      onClick={() => setActiveTab("profile")}
+                      className={`whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 border-b-2 transition ${
                         activeTab === "profile"
-                          ? "border-[#1E3A8A] text-[#1E3A8A]"
+                          ? "border-[#1E3A8A] text-[#1E3A8A] font-semibold"
                           : "border-transparent text-slate-600 hover:text-slate-900"
                       }`}
                     >
-                      <UserCheck className="h-4 w-4" />
-                      <span>AI Profile & Details</span>
-                      <span className="text-xs font-mono tabular-nums text-slate-500">
-                        ({completedProfileFields.filled}/{completedProfileFields.total})
+                      <UserCheck className="w-4 h-4" />
+                      AI Profile & Details
+                      <span className="ml-0.5 text-xs text-slate-400 tabular-nums">
+                        ({profileCompletion.filled}/{profileCompletion.total})
                       </span>
                     </button>
-                  </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("timeline")}
+                      className={`whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 border-b-2 transition ${
+                        activeTab === "timeline"
+                          ? "border-[#1E3A8A] text-[#1E3A8A] font-semibold"
+                          : "border-transparent text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      Case Timeline & Notes
+                      {(activeProfile.timeline || []).length > 0 && (
+                        <span className="ml-0.5 text-xs text-slate-400 tabular-nums">
+                          ({activeProfile.timeline?.length})
+                        </span>
+                      )}
+                    </button>
+                  </nav>
 
                   <button
                     type="button"
-                    onClick={() => onNavigate("/my-documents")}
-                    className="hidden xl:inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#1E3A8A] pb-2 cursor-pointer whitespace-nowrap shrink-0"
+                    onClick={() =>
+                      copyToClipboard(getStudentUploadPortalUrl(), "Student Upload Portal URL")
+                    }
+                    className="text-xs font-semibold text-[#1E3A8A] hover:text-[#1D4ED8] inline-flex items-center gap-1 py-2 whitespace-nowrap"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" />
+                    <ExternalLink className="w-3.5 h-3.5" />
                     Student Upload Portal
                   </button>
                 </div>
 
-                {/* TAB 1 & TAB 2: DOCUMENT MANAGEMENT VIEWS */}
-                {activeTab === "application_docs" || activeTab === "other_docs" ? (
-                  <div className="p-5 sm:p-6 space-y-6">
-                    {/* Contextual Explanation & Application Readiness Strip */}
-                    <div className="space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                {/* Tab Content Panels */}
+                <div className="p-4 sm:p-6">
+                  {/* ========== TAB 1: OVERVIEW & APPLICATIONS ========== */}
+                  {activeTab === "overview" && (
+                    <div className="space-y-5">
+                      {/* Header & Country Filter */}
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                         <div>
-                          <h2 className="font-display font-bold text-base text-slate-900">
-                            {activeTab === "application_docs"
-                              ? "University Application Documents"
-                              : "Other Important & Supporting Documents"}
+                          <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                            Applications Forwarded Tracker
                           </h2>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            {activeTab === "application_docs"
-                              ? "Core files used for university portal applications, Gemini AI profile extraction, and Chrome Extension auto-attach."
-                              : "Personal archive for bank statements, blocked accounts, APS certificates, offer letters, visa copies, affidavits, and sponsor records."}
+                          <p className="text-xs text-slate-500">
+                            Track every university submission, portal type, deadline, and update
+                            statuses in real time.
                           </p>
                         </div>
-                      </div>
-
-                      {activeTab === "application_docs" && (
-                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
-                          {APPLICATION_DOC_TYPES.map((code) => {
-                            const hasDoc = presentApplicationTypes.has(code);
-                            const label = VAULT_DOC_TYPE_META[code].label;
-                            return (
-                              <div
-                                key={code}
-                                className={`px-3 py-2 rounded-lg border text-xs flex items-center gap-2 ${
-                                  hasDoc
-                                    ? "bg-emerald-50/70 border-emerald-200 text-emerald-900 font-medium"
-                                    : "bg-slate-50 border-slate-200 text-slate-500"
-                                }`}
-                              >
-                                {hasDoc ? (
-                                  <Check className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                                ) : (
-                                  <Minus className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                                )}
-                                <span className="truncate">{label}</span>
-                              </div>
-                            );
-                          })}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            aria-label="Filter applications by country"
+                            value={countryFilter}
+                            onChange={(e) => setCountryFilter(e.target.value)}
+                            className="text-xs rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-700 outline-none focus:border-[#1D4ED8]"
+                          >
+                            <option value="ALL">All Countries</option>
+                            {availableCountries.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => setShowAddAppModal(true)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Log Forwarded Application
+                          </button>
                         </div>
-                      )}
-                    </div>
-
-                    {/* Drag & Drop Upload Zone */}
-                    <div className="space-y-4">
-                      <div
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setIsDragOver(true);
-                        }}
-                        onDragLeave={() => setIsDragOver(false)}
-                        onDrop={handleDrop}
-                        onClick={() => fileInputRef.current?.click()}
-                        className={`border-2 border-dashed rounded-xl px-6 py-6 text-center cursor-pointer transition ${
-                          isDragOver
-                            ? "border-[#1E3A8A] bg-blue-50/70"
-                            : "border-slate-300 hover:border-[#1E3A8A] bg-slate-50/60"
-                        }`}
-                      >
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          multiple
-                          accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt"
-                          className="hidden"
-                          onChange={(e) => {
-                            if (e.target.files && e.target.files.length > 0) {
-                              addFilesToQueue(e.target.files);
-                              e.target.value = "";
-                            }
-                          }}
-                        />
-                        <Upload className="h-6 w-6 text-[#1E3A8A] mx-auto mb-2" />
-                        <p className="text-sm font-semibold text-slate-800">
-                          {activeTab === "application_docs"
-                            ? "Drop Passport, Matric (SSC), Inter (HSSC), Transcripts, Degree, IELTS, CV, SOP, or LOR"
-                            : "Drop Bank Statements, Blocked Account, APS, CNIC, Visa, or Other Important Docs"}
-                        </p>
-                        <p className="text-xs text-slate-500 mt-1">
-                          Files auto-sort into Application Documents or Other Important Docs (PDF, JPG, PNG, DOC, DOCX — max 15 MB each)
-                        </p>
                       </div>
 
-                      {/* Staged Upload Queue */}
-                      {queuedFiles.length > 0 && (
-                        <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
-                          <div className="flex items-center justify-between text-xs text-slate-700">
-                            <span className="font-semibold tabular-nums">
-                              Ready to save ({queuedFiles.length}{" "}
-                              {queuedFiles.length === 1 ? "file" : "files"})
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setQueuedFiles([])}
-                              className="text-slate-500 hover:text-red-600 font-medium cursor-pointer"
-                            >
-                              Clear list
-                            </button>
-                          </div>
-
-                          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                            {queuedFiles.map((item) => {
-                              const goesToApp = isApplicationDocType(item.docType);
-                              return (
-                                <div
-                                  key={item.id}
-                                  className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-2.5 rounded-lg bg-white border border-slate-200"
-                                >
-                                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                    <FileText className="h-4 w-4 text-[#1E3A8A] shrink-0" />
-                                    <div className="min-w-0 flex-1">
-                                      <p className="text-xs font-semibold text-slate-900 truncate">
-                                        {item.file.name}
-                                      </p>
-                                      <p className="text-[11px] text-slate-500 tabular-nums">
-                                        {(item.file.size / 1024).toFixed(0)} KB ·{" "}
-                                        <span
-                                          className={
-                                            goesToApp
-                                              ? "text-[#1E3A8A] font-medium"
-                                              : "text-amber-700 font-medium"
-                                          }
-                                        >
-                                          Auto-folder: {goesToApp ? "Application Docs" : "Other Important Docs"}
-                                        </span>
-                                      </p>
-                                    </div>
-                                  </div>
-
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <select
-                                      aria-label={`Category for ${item.file.name}`}
-                                      value={item.docType}
-                                      onChange={(e) =>
-                                        setQueuedFiles((prev) =>
-                                          prev.map((q) =>
-                                            q.id === item.id
-                                              ? { ...q, docType: e.target.value as VaultDocType }
-                                              : q
-                                          )
-                                        )
-                                      }
-                                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
-                                    >
-                                      <optgroup label="Application Documents">
-                                        {APPLICATION_DOC_TYPES.map((dt) => (
-                                          <option key={dt} value={dt}>
-                                            {VAULT_DOC_TYPE_META[dt].label}
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                      <optgroup label="Other Important Docs">
-                                        {OTHER_IMPORTANT_DOC_TYPES.map((dt) => (
-                                          <option key={dt} value={dt}>
-                                            {VAULT_DOC_TYPE_META[dt].label}
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                    </select>
+                      {/* Interactive Applications Table */}
+                      <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse min-w-[820px]">
+                            <thead>
+                              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
+                                <th className="px-4 py-3">University & Program</th>
+                                <th className="px-3 py-3">Country</th>
+                                <th className="px-3 py-3">Intake & Portal</th>
+                                <th className="px-3 py-3">Forwarded / Deadline</th>
+                                <th className="px-3 py-3">Application Status</th>
+                                <th className="px-4 py-3 text-right">Quick Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 text-xs">
+                              {filteredApps.length === 0 ? (
+                                <tr>
+                                  <td
+                                    colSpan={6}
+                                    className="px-6 py-10 text-center text-slate-500"
+                                  >
+                                    <p className="font-semibold text-slate-700 mb-1">
+                                      {normalizedApps.length === 0
+                                        ? "No university applications forwarded yet"
+                                        : `No applications logged for ${countryFilter}`}
+                                    </p>
+                                    <p className="text-xs text-slate-500 mb-3">
+                                      Log a forwarded portal application manually or sync directly
+                                      from the UniHelp Chrome Extension.
+                                    </p>
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        setQueuedFiles((prev) => prev.filter((q) => q.id !== item.id))
-                                      }
-                                      className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
-                                      aria-label="Remove file from queue"
+                                      onClick={() => setShowAddAppModal(true)}
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold"
                                     >
-                                      <X className="h-4 w-4" />
+                                      <Plus className="w-3.5 h-3.5" />
+                                      Forward First Application
                                     </button>
+                                  </td>
+                                </tr>
+                              ) : (
+                                filteredApps.map((app) => {
+                                  const statusStyle =
+                                    STATUS_SELECT_STYLES[app.status] ||
+                                    STATUS_SELECT_STYLES.Draft;
+                                  return (
+                                    <tr
+                                      key={app.id}
+                                      className="hover:bg-slate-50/70 transition align-top"
+                                    >
+                                      <td className="px-4 py-3.5">
+                                        <div className="font-bold text-slate-900">
+                                          {app.university}
+                                        </div>
+                                        {app.program && (
+                                          <div className="text-[11px] text-slate-600 mt-0.5">
+                                            {app.program}
+                                          </div>
+                                        )}
+                                        {app.notes && (
+                                          <div className="text-[11px] text-slate-400 mt-1 line-clamp-1">
+                                            {app.notes}
+                                          </div>
+                                        )}
+                                      </td>
+
+                                      <td className="px-3 py-3.5 whitespace-nowrap">
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-medium text-[11px]">
+                                          {app.country || "International"}
+                                        </span>
+                                      </td>
+
+                                      <td className="px-3 py-3.5 whitespace-nowrap">
+                                        <div className="font-semibold text-slate-800">
+                                          {app.intake || "—"}
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 mt-0.5">
+                                          {app.portalType || "Direct Portal"}
+                                        </div>
+                                      </td>
+
+                                      <td className="px-3 py-3.5 whitespace-nowrap tabular-nums">
+                                        <div className="text-slate-600">
+                                          Sent:{" "}
+                                          <span className="font-medium text-slate-800">
+                                            {formatShortDate(app.forwardedDate || app.appliedAt)}
+                                          </span>
+                                        </div>
+                                        <div className="text-[11px] text-rose-600 font-semibold mt-0.5">
+                                          Due: {app.deadline || "Not set"}
+                                        </div>
+                                      </td>
+
+                                      <td className="px-3 py-3.5 whitespace-nowrap">
+                                        <select
+                                          aria-label={`Status for ${app.university}`}
+                                          disabled={updatingAppId === app.id}
+                                          value={app.status}
+                                          onChange={(e) =>
+                                            handleUpdateAppStatus(
+                                              app.id,
+                                              e.target.value as ApplicationStatus
+                                            )
+                                          }
+                                          className={`text-xs font-semibold rounded-lg px-2.5 py-1.5 border outline-none cursor-pointer transition ${statusStyle}`}
+                                        >
+                                          {APPLICATION_STATUSES.map((st) => (
+                                            <option
+                                              key={st}
+                                              value={st}
+                                              className="bg-white text-slate-900"
+                                            >
+                                              {st}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </td>
+
+                                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                                        {confirmDeleteAppId === app.id ? (
+                                          <div className="inline-flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleDeleteAppLog(app.id)}
+                                              className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:bg-rose-700"
+                                            >
+                                              Remove
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmDeleteAppId(null)}
+                                              className="px-2 py-1 rounded-lg border border-slate-200 text-slate-600 text-[11px] font-medium hover:bg-slate-100"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <div className="inline-flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              title="Open Document Checklist"
+                                              onClick={() => setActiveTab("application_docs")}
+                                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition"
+                                            >
+                                              <FolderOpen className="w-3.5 h-3.5" />
+                                            </button>
+                                            {app.portalUrl && (
+                                              <button
+                                                type="button"
+                                                title="Copy Portal URL"
+                                                onClick={() =>
+                                                  copyToClipboard(app.portalUrl, "Portal URL")
+                                                }
+                                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition"
+                                              >
+                                                <Copy className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
+                                            <button
+                                              type="button"
+                                              title="Add Note in Timeline"
+                                              onClick={() => {
+                                                setNoteTag("Application");
+                                                setNoteText(
+                                                  `Update on ${app.university}${
+                                                    app.program ? ` (${app.program})` : ""
+                                                  }: `
+                                                );
+                                                setActiveTab("timeline");
+                                              }}
+                                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition"
+                                            >
+                                              <MessageSquare className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              title="Delete application entry"
+                                              onClick={() => setConfirmDeleteAppId(app.id)}
+                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* Inline Counselor Quick Widgets: Visa Milestone + Quick Actions */}
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
+                        {/* Visa & Post-Admit Milestone Readiness Tracker */}
+                        <div className="lg:col-span-2 bg-slate-50/80 border border-slate-200/80 rounded-2xl p-4 flex flex-col justify-between">
+                          <div className="flex items-center justify-between mb-3">
+                            <div>
+                              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                                Visa & Post-Admit Milestone Readiness
+                              </h3>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                Click any milestone step to toggle completion.
+                              </p>
+                            </div>
+                            <span className="text-xs font-bold text-[#1E3A8A] bg-blue-100 px-2.5 py-0.5 rounded-full tabular-nums">
+                              {milestonePct}% Ready
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                            {VISA_MILESTONE_STEPS.map((step, idx) => {
+                              const done = Boolean(visaMilestones[idx]);
+                              return (
+                                <button
+                                  key={step.label}
+                                  type="button"
+                                  disabled={savingMilestones}
+                                  onClick={() => handleToggleVisaMilestone(idx)}
+                                  className={`text-left p-3 rounded-xl border transition ${
+                                    done
+                                      ? "bg-emerald-50 border-emerald-300 text-emerald-900 shadow-xs"
+                                      : "bg-white border-slate-200 text-slate-700 hover:border-[#1D4ED8]"
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between mb-1.5">
+                                    <span
+                                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                                        done
+                                          ? "bg-emerald-600 text-white"
+                                          : "bg-slate-100 text-slate-500"
+                                      }`}
+                                    >
+                                      {done ? <Check className="w-3 h-3" /> : idx + 1}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-semibold ${
+                                        done ? "text-emerald-700" : "text-slate-400"
+                                      }`}
+                                    >
+                                      {done ? "Done" : "Pending"}
+                                    </span>
                                   </div>
-                                </div>
+                                  <div className="text-xs font-bold leading-snug">{step.label}</div>
+                                  <div className="text-[11px] text-slate-500 mt-0.5">
+                                    {step.sub}
+                                  </div>
+                                </button>
                               );
                             })}
                           </div>
+                        </div>
 
-                          <div className="flex justify-end">
+                        {/* Counselor Quick Actions */}
+                        <div className="bg-slate-50/80 border border-slate-200/80 rounded-2xl p-4 flex flex-col justify-between gap-2.5">
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                            Counselor Quick Actions
+                          </h3>
+                          <div className="space-y-2">
                             <button
                               type="button"
-                              onClick={handleUploadQueued}
-                              disabled={uploading}
-                              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
+                              onClick={openWhatsAppComposer}
+                              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
                             >
-                              {uploading ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                              ) : (
-                                <Upload className="h-4 w-4" />
-                              )}
-                              {uploading
-                                ? "Uploading..."
-                                : `Save ${queuedFiles.length} ${
-                                    queuedFiles.length === 1 ? "Document" : "Documents"
-                                  }`}
+                              <MessageSquare className="w-4 h-4" />
+                              Request Missing Docs (WhatsApp)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={openEmailComposer}
+                              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold transition"
+                            >
+                              <Mail className="w-4 h-4 text-[#1E3A8A]" />
+                              Send Status Update Email
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleExportDossierPdf}
+                              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs font-bold transition"
+                            >
+                              <FileDown className="w-4 h-4" />
+                              Export Student Dossier PDF
                             </button>
                           </div>
                         </div>
-                      )}
+                      </div>
                     </div>
+                  )}
 
-                    {/* Stored Documents Table / List */}
-                    <div className="border-t border-slate-200 pt-5 space-y-3">
+                  {/* ========== TAB 2: APPLICATION DOCUMENTS (Smart Checklist + Vault) ========== */}
+                  {activeTab === "application_docs" && (
+                    <div className="space-y-6">
+                      {/* Checklist Header & Progress */}
                       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                        <h3 className="text-sm font-bold text-slate-900 tabular-nums">
-                          {activeTab === "application_docs"
-                            ? `Saved Application Files (${applicationDocs.length})`
-                            : `Saved Other Important Files (${otherImportantDocs.length})`}
-                        </h3>
-
-                        {(activeTab === "other_docs" ? otherImportantDocs.length : applicationDocs.length) > 0 && (
-                          <div className="relative w-full sm:w-64">
-                            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                            <input
-                              type="text"
-                              value={docSearch}
-                              onChange={(e) => setDocSearch(e.target.value)}
-                              placeholder="Filter files..."
-                              className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 focus:border-[#1E3A8A]"
-                            />
+                        <div>
+                          <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                            Smart Document Readiness Checklist
+                          </h2>
+                          <p className="text-xs text-slate-500">
+                            All 10 core admission documents (including Matric SSC & Inter HSSC)
+                            mapped for university portals and AutoFill.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <div className="text-right tabular-nums">
+                            <div className="text-xs font-bold text-slate-800">
+                              {activeProfile.readiness?.readyCount ?? 0} of{" "}
+                              {activeProfile.readiness?.applicableCount ??
+                                CORE_APPLICATION_DOC_TYPES.length}{" "}
+                              Ready
+                            </div>
+                            <div className="w-32 h-1.5 bg-slate-200 rounded-full overflow-hidden mt-1">
+                              <div
+                                className="h-full bg-[#1D4ED8] rounded-full transition-all"
+                                style={{
+                                  width: `${
+                                    (activeProfile.readiness?.applicableCount ?? 10) > 0
+                                      ? Math.round(
+                                          ((activeProfile.readiness?.readyCount ?? 0) /
+                                            (activeProfile.readiness?.applicableCount ?? 10)) *
+                                            100
+                                        )
+                                      : 100
+                                  }%`,
+                                }}
+                              />
+                            </div>
                           </div>
-                        )}
+                        </div>
                       </div>
 
-                      {visibleDocs.length === 0 ? (
-                        <div className="border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500 bg-slate-50/50">
-                          {docSearch ? (
-                            <span>No documents match &ldquo;{docSearch}&rdquo;.</span>
-                          ) : activeTab === "application_docs" ? (
-                            <span>
-                              No application documents saved yet. Upload Passport, Transcripts, IELTS, CV, or SOP above—or let the student upload at{" "}
-                              <button
-                                type="button"
-                                onClick={() => onNavigate("/my-documents")}
-                                className="text-[#1E3A8A] font-semibold underline cursor-pointer"
-                              >
-                                /my-documents
-                              </button>
-                              .
-                            </span>
-                          ) : (
-                            <span>
-                              No other important documents saved yet. Use the upload area above to store bank statements, blocked accounts, APS certificates, visa files, or sponsor documents for {activeProfile.fullName}.
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
-                          {visibleDocs.map((doc) => {
-                            const metaLabel =
-                              VAULT_DOC_TYPE_META[doc.docType as VaultDocType]?.label || doc.docType;
-                            const isConfirming = confirmDeleteDocId === doc.id;
-                            return (
-                              <div
-                                key={doc.id}
-                                className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 hover:bg-slate-50/80 transition"
-                              >
-                                <div className="flex items-start gap-3 min-w-0 flex-1">
-                                  <FileText className="h-4 w-4 text-[#1E3A8A] mt-0.5 shrink-0" />
-                                  <div className="min-w-0 flex-1">
-                                    <p className="text-sm font-semibold text-slate-900 truncate">
-                                      {doc.fileName}
-                                    </p>
-                                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mt-0.5 tabular-nums">
-                                      <span className="font-medium text-[#1E3A8A]">
-                                        {metaLabel}
-                                      </span>
-                                      <span aria-hidden="true">·</span>
-                                      <span>
-                                        Added by {doc.uploadedBy === "student" ? "Student" : "Counselor"}
-                                      </span>
-                                      <span aria-hidden="true">·</span>
-                                      <span>{new Date(doc.uploadedAt).toLocaleDateString()}</span>
-                                    </div>
+                      {/* 2-Column 10-Slot Core Checklist Grid */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {CORE_APPLICATION_DOC_TYPES.map((slot) => {
+                          const meta = VAULT_DOC_TYPE_META[slot];
+                          const slotDocs = applicationDocs.filter(
+                            (d) => String(d.docType).toUpperCase() === slot
+                          );
+                          const isNa = (activeProfile.naDocTypes || []).includes(slot);
+                          const isReady = slotDocs.length > 0;
+                          const isDragTarget = dragOverSlot === slot;
+                          const isBusy = slotUploading === slot;
+
+                          return (
+                            <div
+                              key={slot}
+                              onDragOver={(e) => {
+                                e.preventDefault();
+                                setDragOverSlot(slot);
+                              }}
+                              onDragLeave={() => setDragOverSlot(null)}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                setDragOverSlot(null);
+                                if (e.dataTransfer.files?.length) {
+                                  uploadFilesForSlot(slot, e.dataTransfer.files);
+                                }
+                              }}
+                              className={`rounded-2xl border p-3.5 transition flex flex-col justify-between gap-2.5 ${
+                                isDragTarget
+                                  ? "border-[#1D4ED8] bg-blue-50/70"
+                                  : isReady
+                                  ? "border-emerald-200 bg-emerald-50/30"
+                                  : isNa
+                                  ? "border-slate-200 bg-slate-50/70 opacity-80"
+                                  : "border-slate-200 bg-white"
+                              }`}
+                            >
+                              <input
+                                ref={(el) => {
+                                  slotFileInputsRef.current[slot] = el;
+                                }}
+                                type="file"
+                                multiple
+                                accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                                className="hidden"
+                                onChange={(e) => {
+                                  if (e.target.files?.length) {
+                                    uploadFilesForSlot(slot, e.target.files);
+                                    e.target.value = "";
+                                  }
+                                }}
+                              />
+
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                                        isReady
+                                          ? "bg-emerald-600 text-white"
+                                          : isNa
+                                          ? "bg-slate-300 text-white"
+                                          : "bg-rose-100 text-rose-600"
+                                      }`}
+                                    >
+                                      {isReady ? (
+                                        <Check className="w-3 h-3" />
+                                      ) : isNa ? (
+                                        <Minus className="w-3 h-3" />
+                                      ) : (
+                                        <AlertCircle className="w-3 h-3" />
+                                      )}
+                                    </span>
+                                    <h3 className="text-xs font-bold text-slate-900 truncate">
+                                      {meta.label}
+                                    </h3>
                                   </div>
+                                  <p className="text-[11px] text-slate-500 mt-1 line-clamp-1">
+                                    {isReady
+                                      ? `${slotDocs[0].fileName}${
+                                          slotDocs.length > 1
+                                            ? ` (+${slotDocs.length - 1} more)`
+                                            : ""
+                                        }`
+                                      : isNa
+                                      ? "Marked Not Applicable for this student"
+                                      : meta.description}
+                                  </p>
                                 </div>
 
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => handlePreviewDoc(doc)}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition cursor-pointer"
-                                  >
-                                    <Eye className="h-3.5 w-3.5 text-[#1E3A8A]" />
-                                    Preview
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDownloadDoc(doc)}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition cursor-pointer"
-                                  >
-                                    <Download className="h-3.5 w-3.5 text-[#1E3A8A]" />
-                                    Download
-                                  </button>
-                                  {isConfirming ? (
-                                    <div className="inline-flex items-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteDoc(doc)}
-                                        className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
-                                      >
-                                        Confirm
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDeleteDocId(null)}
-                                        className="px-2 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-100 cursor-pointer"
-                                      >
-                                        Cancel
-                                      </button>
-                                    </div>
-                                  ) : (
+                                <span
+                                  className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                    isReady
+                                      ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                                      : isNa
+                                      ? "bg-slate-200 text-slate-700 border-slate-300"
+                                      : "bg-rose-50 text-rose-700 border-rose-200"
+                                  }`}
+                                >
+                                  {isReady ? "Uploaded" : isNa ? "N/A" : "Missing"}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                                <span className="text-[10px] text-slate-400">
+                                  {isReady && slotDocs[0].fileSizeBytes
+                                    ? formatFileSize(slotDocs[0].fileSizeBytes)
+                                    : `Drop file or click upload · ${meta.acceptedFormats}`}
+                                </span>
+
+                                <div className="flex items-center gap-1.5">
+                                  {isReady && (
                                     <button
                                       type="button"
-                                      onClick={() => setConfirmDeleteDocId(doc.id)}
-                                      title="Delete document"
-                                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer"
+                                      onClick={() => handlePreviewDoc(slotDocs[0])}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold transition"
                                     >
-                                      <Trash2 className="h-4 w-4" />
+                                      <Eye className="w-3 h-3" />
+                                      Preview
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => slotFileInputsRef.current[slot]?.click()}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold transition disabled:opacity-50"
+                                  >
+                                    {isBusy ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Upload className="w-3 h-3" />
+                                    )}
+                                    {isReady ? "Add / Replace" : "Upload"}
+                                  </button>
+                                  {!isReady && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleNaSlot(slot)}
+                                      className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-[11px] font-medium transition"
+                                    >
+                                      {isNa ? "Restore" : "N/A"}
                                     </button>
                                   )}
                                 </div>
                               </div>
-                            );
-                          })}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Multi-file Bulk Dropzone */}
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragOverZone("app");
+                        }}
+                        onDragLeave={() => setDragOverZone(null)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setDragOverZone(null);
+                          if (e.dataTransfer.files?.length) {
+                            handleQueueFiles(e.dataTransfer.files, "app");
+                          }
+                        }}
+                        onClick={() => appDropInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition ${
+                          dragOverZone === "app"
+                            ? "border-[#1D4ED8] bg-blue-50/70"
+                            : "border-slate-300 hover:border-[#1D4ED8] hover:bg-blue-50/30"
+                        }`}
+                      >
+                        <input
+                          ref={appDropInputRef}
+                          type="file"
+                          multiple
+                          accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                          className="hidden"
+                          onChange={(e) => {
+                            if (e.target.files?.length) {
+                              handleQueueFiles(e.target.files, "app");
+                              e.target.value = "";
+                            }
+                          }}
+                        />
+                        <Upload className="w-5 h-5 text-[#1E3A8A] mx-auto mb-2" />
+                        <p className="text-xs font-bold text-slate-800">
+                          Drop Multiple Application Files Here to Auto-Classify
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Passport, Matric (SSC), Inter (HSSC), Transcript, Degree, IELTS, CV, SOP,
+                          LOR, Experience Letter — max 15 MB each
+                        </p>
+                      </div>
+
+                      {/* Upload Queue Preview */}
+                      {queuedFiles.length > 0 && (
+                        <div className="rounded-2xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-[#1E3A8A]">
+                              Ready to Upload ({queuedFiles.length} file
+                              {queuedFiles.length > 1 ? "s" : ""})
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setQueuedFiles([])}
+                                className="text-xs text-slate-600 hover:text-slate-900 font-medium"
+                              >
+                                Clear
+                              </button>
+                              <button
+                                type="button"
+                                disabled={uploadingQueue}
+                                onClick={handleUploadQueue}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50"
+                              >
+                                {uploadingQueue && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                Upload All to Vault
+                              </button>
+                            </div>
+                          </div>
+                          <div className="space-y-2">
+                            {queuedFiles.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                              >
+                                <span className="font-medium text-slate-800 truncate max-w-[260px]">
+                                  {item.file.name}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <select
+                                    value={item.docType}
+                                    onChange={(e) =>
+                                      setQueuedFiles((prev) =>
+                                        prev.map((q) =>
+                                          q.id === item.id
+                                            ? { ...q, docType: e.target.value as VaultDocType }
+                                            : q
+                                        )
+                                      )
+                                    }
+                                    className="text-xs rounded-lg border border-slate-200 px-2 py-1 bg-slate-50"
+                                  >
+                                    {Object.entries(VAULT_DOC_TYPE_META).map(([k, m]) => (
+                                      <option key={k} value={k}>
+                                        {m.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setQueuedFiles((prev) => prev.filter((q) => q.id !== item.id))
+                                    }
+                                    className="text-slate-400 hover:text-rose-600"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       )}
-                    </div>
-                  </div>
-                ) : (
-                  /* TAB 3: FULL-WIDTH STRUCTURED EUROPASS & ADMISSIONS PROFILE VERIFICATION */
-                  <div>
-                    <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-slate-50/40">
+
+                      {/* Saved Application Files List */}
                       <div>
-                        <h2 className="font-display font-bold text-base text-slate-900">
-                          Comprehensive Europass &amp; Admissions Profile
-                        </h2>
-                        <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                          {completedProfileFields.filled} of {completedProfileFields.total} fields filled · Includes Education, Research, Publications, Awards, Certifications, Skills &amp; Referees
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleQuickReadCv(true)}
-                          disabled={quickReading || !activeProfile || activeProfile.documents.length === 0}
-                          title="Re-read uploaded CV/PDF/DOCX files and refresh fields instantly"
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        >
-                          {quickReading ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Zap className="h-3.5 w-3.5 text-amber-600" />
-                          )}
-                          Re-Read CV
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSaveProfile("draft")}
-                          disabled={saving}
-                          className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                        >
-                          Save Draft
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSaveProfile("verified")}
-                          disabled={saving}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-xs font-bold transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                        >
-                          {saving ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-[#EAB308]" />
-                          )}
-                          Save &amp; Mark Verified
-                        </button>
+                        <h3 className="text-sm font-bold text-slate-800 mb-3">
+                          Saved Application Documents{" "}
+                          <span className="text-slate-500 tabular-nums">
+                            ({applicationDocs.length})
+                          </span>
+                        </h3>
+                        {applicationDocs.length === 0 ? (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
+                            No core application documents uploaded yet. Upload into any slot above.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {applicationDocs.map((doc) => (
+                              <DocumentRow
+                                key={doc.id}
+                                doc={doc}
+                                isEditing={editingDocId === doc.id}
+                                editingName={editingDocName}
+                                editingType={editingDocType}
+                                savingEdit={savingDocEdit}
+                                confirmDelete={confirmDeleteDocId === doc.id}
+                                deleting={deletingDocId === doc.id}
+                                onEditNameChange={setEditingDocName}
+                                onEditTypeChange={setEditingDocType}
+                                onStartEdit={() => handleStartEditDoc(doc)}
+                                onCancelEdit={() => setEditingDocId(null)}
+                                onSaveEdit={() => handleSaveDocEdit(doc.id)}
+                                onPreview={() => handlePreviewDoc(doc)}
+                                onDownload={() => handleDownloadDoc(doc)}
+                                onRequestDelete={() => setConfirmDeleteDocId(doc.id)}
+                                onCancelDelete={() => setConfirmDeleteDocId(null)}
+                                onConfirmDelete={() => handleDeleteDoc(doc.id)}
+                              />
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
+                  )}
 
-                    <div className="p-5 sm:p-6 space-y-5">
-                      {PROFILE_FIELD_GROUPS.map((group) => {
-                        const groupFilled = group.fields.filter(
-                          (f) => String(formState[f.key] || "").trim().length > 0
-                        ).length;
-                        const isCollapsed = Boolean(collapsedGroups[group.id]);
-
-                        return (
-                          <div
-                            key={group.id}
-                            className="border border-slate-200 rounded-xl overflow-hidden bg-white"
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCollapsedGroups((prev) => ({
-                                  ...prev,
-                                  [group.id]: !prev[group.id],
-                                }))
-                              }
-                              className="w-full px-4 sm:px-5 py-3.5 bg-slate-50/70 hover:bg-slate-100/70 flex items-center justify-between gap-3 text-left transition cursor-pointer"
-                            >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2.5 flex-wrap">
-                                  <h3 className="text-sm font-bold text-[#1E3A8A]">{group.title}</h3>
-                                  <span
-                                    className={`text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-md ${
-                                      groupFilled > 0
-                                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold"
-                                        : "bg-slate-100 text-slate-500 border border-slate-200"
-                                    }`}
-                                  >
-                                    {groupFilled}/{group.fields.length} filled
-                                  </span>
-                                </div>
-                                <p className="text-xs text-slate-500 mt-0.5">{group.subtitle}</p>
-                              </div>
-                              {isCollapsed ? (
-                                <ChevronDown className="h-4 w-4 text-slate-500 shrink-0" />
-                              ) : (
-                                <ChevronUp className="h-4 w-4 text-slate-500 shrink-0" />
-                              )}
-                            </button>
-
-                            {!isCollapsed && (
-                              <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 border-t border-slate-100">
-                                {group.fields.map((field) => (
-                                  <div
-                                    key={field.key}
-                                    className={
-                                      field.fullWidth ? "sm:col-span-2 lg:col-span-3" : undefined
-                                    }
-                                  >
-                                    <label
-                                      htmlFor={`vault-field-${field.key}`}
-                                      className="block text-xs font-semibold text-slate-700 mb-1"
-                                    >
-                                      {field.label}
-                                    </label>
-                                    {field.multiline ? (
-                                      <textarea
-                                        id={`vault-field-${field.key}`}
-                                        rows={field.rows || 3}
-                                        value={formState[field.key] || ""}
-                                        onChange={(e) =>
-                                          setFormState((prev) => ({
-                                            ...prev,
-                                            [field.key]: e.target.value,
-                                          }))
-                                        }
-                                        placeholder={field.placeholder}
-                                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/25 focus:border-[#1E3A8A]"
-                                      />
-                                    ) : (
-                                      <input
-                                        id={`vault-field-${field.key}`}
-                                        type="text"
-                                        value={formState[field.key] || ""}
-                                        onChange={(e) =>
-                                          setFormState((prev) => ({
-                                            ...prev,
-                                            [field.key]: e.target.value,
-                                          }))
-                                        }
-                                        placeholder={field.placeholder}
-                                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/25 focus:border-[#1E3A8A]"
-                                      />
-                                    )}
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                        <p className="text-xs text-slate-500 tabular-nums">
-                          Last updated: {new Date(activeProfile.updatedAt).toLocaleString()}
+                  {/* ========== TAB 3: OTHER IMPORTANT DOCS ========== */}
+                  {activeTab === "other_docs" && (
+                    <div className="space-y-5">
+                      <div>
+                        <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                          Other Important & Supporting Documents
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Archive for bank statements, blocked accounts, APS certificates, CNIC,
+                          offer letters, visa copies, affidavits, and sponsor records.
                         </p>
+                      </div>
+
+                      {/* Drag and Drop Zone */}
+                      <div
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragOverZone("other");
+                        }}
+                        onDragLeave={() => setDragOverZone(null)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setDragOverZone(null);
+                          if (e.dataTransfer.files?.length) {
+                            handleQueueFiles(e.dataTransfer.files, "other");
+                          }
+                        }}
+                        onClick={() => otherDropInputRef.current?.click()}
+                        className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition ${
+                          dragOverZone === "other"
+                            ? "border-[#1D4ED8] bg-blue-50/70"
+                            : "border-slate-300 hover:border-[#1D4ED8] hover:bg-blue-50/40"
+                        }`}
+                      >
+                        <input
+                          ref={otherDropInputRef}
+                          type="file"
+                          multiple
+                          accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                          className="hidden"
+                          onChange={(e) => {
+                            if (e.target.files?.length) {
+                              handleQueueFiles(e.target.files, "other");
+                              e.target.value = "";
+                            }
+                          }}
+                        />
+                        <div className="w-10 h-10 rounded-full bg-blue-50 text-[#1E3A8A] flex items-center justify-center mx-auto mb-2.5">
+                          <Upload className="w-5 h-5" />
+                        </div>
+                        <p className="text-sm font-bold text-slate-800">
+                          Drop Bank Statements, Blocked Account, APS, CNIC, Visa, or Other Important
+                          Docs
+                        </p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Files auto-sort into Application Documents or Other Important Docs (PDF,
+                          JPG, PNG, DOC, DOCX — max 15 MB each)
+                        </p>
+                      </div>
+
+                      {/* Queue if files added here */}
+                      {queuedFiles.length > 0 && (
+                        <div className="rounded-2xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-[#1E3A8A]">
+                              Ready to Upload ({queuedFiles.length} file
+                              {queuedFiles.length > 1 ? "s" : ""})
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setQueuedFiles([])}
+                                className="text-xs text-slate-600 hover:text-slate-900 font-medium"
+                              >
+                                Clear
+                              </button>
+                              <button
+                                type="button"
+                                disabled={uploadingQueue}
+                                onClick={handleUploadQueue}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50"
+                              >
+                                {uploadingQueue && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                Upload All
+                              </button>
+                            </div>
+                          </div>
+                          <div className="space-y-2">
+                            {queuedFiles.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                              >
+                                <span className="font-medium text-slate-800 truncate max-w-[260px]">
+                                  {item.file.name}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <select
+                                    value={item.docType}
+                                    onChange={(e) =>
+                                      setQueuedFiles((prev) =>
+                                        prev.map((q) =>
+                                          q.id === item.id
+                                            ? { ...q, docType: e.target.value as VaultDocType }
+                                            : q
+                                        )
+                                      )
+                                    }
+                                    className="text-xs rounded-lg border border-slate-200 px-2 py-1 bg-slate-50"
+                                  >
+                                    {Object.entries(VAULT_DOC_TYPE_META).map(([k, m]) => (
+                                      <option key={k} value={k}>
+                                        {m.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setQueuedFiles((prev) => prev.filter((q) => q.id !== item.id))
+                                    }
+                                    className="text-slate-400 hover:text-rose-600"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Saved Other Files List */}
+                      <div>
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+                          <h3 className="text-sm font-bold text-slate-800">
+                            Saved Other Important Files{" "}
+                            <span className="text-slate-500 tabular-nums">
+                              ({otherDocs.length})
+                            </span>
+                          </h3>
+                          <div className="relative w-full sm:w-64">
+                            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              value={otherDocSearch}
+                              onChange={(e) => setOtherDocSearch(e.target.value)}
+                              placeholder="Filter files..."
+                              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {otherDocs.length === 0 ? (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
+                            No supporting files in this filter yet. Drop bank statements, APS
+                            certificates, CNIC, or visa files above.
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {otherDocs.map((doc) => (
+                              <DocumentRow
+                                key={doc.id}
+                                doc={doc}
+                                isEditing={editingDocId === doc.id}
+                                editingName={editingDocName}
+                                editingType={editingDocType}
+                                savingEdit={savingDocEdit}
+                                confirmDelete={confirmDeleteDocId === doc.id}
+                                deleting={deletingDocId === doc.id}
+                                onEditNameChange={setEditingDocName}
+                                onEditTypeChange={setEditingDocType}
+                                onStartEdit={() => handleStartEditDoc(doc)}
+                                onCancelEdit={() => setEditingDocId(null)}
+                                onSaveEdit={() => handleSaveDocEdit(doc.id)}
+                                onPreview={() => handlePreviewDoc(doc)}
+                                onDownload={() => handleDownloadDoc(doc)}
+                                onRequestDelete={() => setConfirmDeleteDocId(doc.id)}
+                                onCancelDelete={() => setConfirmDeleteDocId(null)}
+                                onConfirmDelete={() => handleDeleteDoc(doc.id)}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ========== TAB 4: AI PROFILE & DETAILS (All 54 Europass Fields) ========== */}
+                  {activeTab === "profile" && (
+                    <div className="space-y-5">
+                      {/* Top Completion Banner */}
+                      <div className="bg-blue-50/70 border border-blue-200/70 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-md bg-[#FACC15] text-[#172554] text-[10px] font-bold uppercase tracking-wider">
+                              Gemini AI OCR + Auto-Read
+                            </span>
+                            <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                              Extracted Europass & Admissions Profile
+                            </h2>
+                          </div>
+                          <p className="text-xs text-slate-600 mt-1">
+                            All 54 structured fields synced with the AutoFill Chrome Extension.
+                            Missing priority admission fields are highlighted in amber.
+                          </p>
+                        </div>
+
+                        <div className="shrink-0 w-full sm:w-52">
+                          <div className="flex justify-between text-xs font-bold mb-1 tabular-nums">
+                            <span className="text-[#1E3A8A]">Completion</span>
+                            <span className="text-slate-800">
+                              {profileCompletion.filled} / {profileCompletion.total} (
+                              {profileCompletion.pct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-2 bg-white rounded-full overflow-hidden border border-blue-200">
+                            <div
+                              className="h-full bg-[#1D4ED8] rounded-full transition-all"
+                              style={{ width: `${profileCompletion.pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Expand / Collapse toolbar */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
+                            onClick={() => toggleAllGroups(true)}
+                            className="text-xs font-semibold text-[#1E3A8A] hover:underline"
+                          >
+                            Expand All Sections
+                          </button>
+                          <span className="text-slate-300">|</span>
+                          <button
+                            type="button"
+                            onClick={() => toggleAllGroups(false)}
+                            className="text-xs font-semibold text-slate-600 hover:underline"
+                          >
+                            Collapse All
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={savingProfile}
                             onClick={() => handleSaveProfile("draft")}
-                            disabled={saving}
-                            className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+                            className="px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
                           >
                             Save Draft
                           </button>
                           <button
                             type="button"
+                            disabled={savingProfile}
                             onClick={() => handleSaveProfile("verified")}
-                            disabled={saving}
-                            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-sm font-bold transition cursor-pointer disabled:opacity-60"
+                            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition disabled:opacity-50"
                           >
-                            <CheckCircle2 className="h-4 w-4 text-[#EAB308]" />
-                            Save &amp; Mark Verified
+                            {savingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            Save & Mark Verified
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 11 Collapsible Field Groups */}
+                      <div className="space-y-3">
+                        {PROFILE_FIELD_GROUPS.map((group) => {
+                          const isOpen = Boolean(expandedGroups[group.id]);
+                          const filledCount = group.fields.filter((f) =>
+                            String(formState[f.key] || "").trim()
+                          ).length;
+                          const hasMissingPriority = group.fields.some(
+                            (f) =>
+                              PRIORITY_PROFILE_FIELDS.has(f.key) &&
+                              !String(formState[f.key] || "").trim()
+                          );
+
+                          return (
+                            <div
+                              key={group.id}
+                              className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedGroups((prev) => ({
+                                    ...prev,
+                                    [group.id]: !prev[group.id],
+                                  }))
+                                }
+                                className="w-full px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/70 hover:bg-slate-100/70 transition text-left"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                                      {group.title}
+                                    </h3>
+                                    {hasMissingPriority && (
+                                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                        Needs review
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                                    {group.subtitle}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-2.5 shrink-0">
+                                  <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                                    {filledCount}/{group.fields.length}
+                                  </span>
+                                  {isOpen ? (
+                                    <ChevronUp className="w-4 h-4 text-slate-500" />
+                                  ) : (
+                                    <ChevronDown className="w-4 h-4 text-slate-500" />
+                                  )}
+                                </div>
+                              </button>
+
+                              {isOpen && (
+                                <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 border-t border-slate-100">
+                                  {group.fields.map((field) => {
+                                    const val = formState[field.key] || "";
+                                    const isPriorityMissing =
+                                      PRIORITY_PROFILE_FIELDS.has(field.key) && !val.trim();
+
+                                    return (
+                                      <div
+                                        key={field.key}
+                                        className={
+                                          field.fullWidth ? "sm:col-span-2 lg:col-span-3" : ""
+                                        }
+                                      >
+                                        <label className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
+                                          <span>{field.label}</span>
+                                          {isPriorityMissing && (
+                                            <span className="text-[10px] font-semibold text-amber-700">
+                                              Priority
+                                            </span>
+                                          )}
+                                        </label>
+                                        {field.multiline ? (
+                                          <textarea
+                                            rows={field.rows || 3}
+                                            value={val}
+                                            onChange={(e) =>
+                                              setFormState((prev) => ({
+                                                ...prev,
+                                                [field.key]: e.target.value,
+                                              }))
+                                            }
+                                            placeholder={field.placeholder}
+                                            className={`w-full rounded-xl border px-3 py-2 text-xs outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 transition ${
+                                              isPriorityMissing
+                                                ? "border-amber-300 bg-amber-50/40"
+                                                : "border-slate-200 bg-white"
+                                            }`}
+                                          />
+                                        ) : (
+                                          <input
+                                            type="text"
+                                            value={val}
+                                            onChange={(e) =>
+                                              setFormState((prev) => ({
+                                                ...prev,
+                                                [field.key]: e.target.value,
+                                              }))
+                                            }
+                                            placeholder={field.placeholder}
+                                            className={`w-full rounded-xl border px-3 py-2 text-xs outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 transition ${
+                                              isPriorityMissing
+                                                ? "border-amber-300 bg-amber-50/40"
+                                                : "border-slate-200 bg-white"
+                                            }`}
+                                          />
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Bottom Save Bar */}
+                      <div className="flex justify-end gap-2 pt-2">
+                        <button
+                          type="button"
+                          disabled={savingProfile}
+                          onClick={() => handleSaveProfile("draft")}
+                          className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
+                        >
+                          Save Profile Draft
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingProfile}
+                          onClick={() => handleSaveProfile("verified")}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition disabled:opacity-50"
+                        >
+                          {savingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          Save & Mark Verified
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ========== TAB 5: CASE TIMELINE & COUNSELOR NOTES ========== */}
+                  {activeTab === "timeline" && (
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                      {/* Left: Timeline & Add Note */}
+                      <div className="lg:col-span-2 space-y-4">
+                        <div>
+                          <h2 className="text-base font-bold text-slate-900">
+                            Case Timeline & Activity Log
+                          </h2>
+                          <p className="text-xs text-slate-500">
+                            Chronological audit trail of documents, applications, status changes,
+                            and counselor notes.
+                          </p>
+                        </div>
+
+                        {/* Add Note Box */}
+                        <form
+                          onSubmit={handleAddTimelineNote}
+                          className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2.5"
+                        >
+                          <textarea
+                            rows={2}
+                            value={noteText}
+                            onChange={(e) => setNoteText(e.target.value)}
+                            placeholder="Write a counselor note (e.g., Called student about APS certificate deadline)..."
+                            className="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-xs outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 resize-none"
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-medium text-slate-500">Tag:</span>
+                              <select
+                                value={noteTag}
+                                onChange={(e) => setNoteTag(e.target.value as CaseTimelineTag)}
+                                className="text-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700"
+                              >
+                                {CASE_TIMELINE_TAGS.map((t) => (
+                                  <option key={t} value={t}>
+                                    {t === "General"
+                                      ? "Counselor Note"
+                                      : t === "Visa"
+                                      ? "Visa / APS"
+                                      : t}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={savingNote || !noteText.trim()}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition disabled:opacity-50"
+                            >
+                              {savingNote ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Plus className="w-3.5 h-3.5" />
+                              )}
+                              Add Note
+                            </button>
+                          </div>
+                        </form>
+
+                        {/* Timeline List */}
+                        {(activeProfile.timeline || []).length === 0 ? (
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
+                            No timeline events logged yet. Status changes, document uploads,
+                            forwarded applications, and counselor notes will appear here
+                            automatically.
+                          </div>
+                        ) : (
+                          <div className="space-y-3 pl-4 border-l-2 border-slate-200 ml-2">
+                            {(activeProfile.timeline || []).map((entry) => (
+                              <div
+                                key={entry.id}
+                                className="relative bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs"
+                              >
+                                <span className="w-2.5 h-2.5 rounded-full bg-[#1E3A8A] border-2 border-white ring-2 ring-blue-100 absolute -left-[22px] top-4" />
+                                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                      TIMELINE_TAG_STYLES[entry.tag] || TIMELINE_TAG_STYLES.General
+                                    }`}
+                                  >
+                                    {entry.tag === "General"
+                                      ? "Counselor Note"
+                                      : entry.tag === "Visa"
+                                      ? "Visa / APS"
+                                      : entry.tag}
+                                  </span>
+                                  <span className="text-[11px] text-slate-400 tabular-nums">
+                                    {formatDateTime(entry.createdAt)}
+                                    {entry.author ? ` · ${entry.author}` : ""}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap">
+                                  {entry.text}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right: Follow-Up Reminder & Direct Student Communication */}
+                      <div className="space-y-4">
+                        <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 space-y-3">
+                          <div className="flex items-center gap-2">
+                            <span className="w-7 h-7 rounded-lg bg-[#FACC15] text-[#172554] flex items-center justify-center">
+                              <Clock className="w-4 h-4" />
+                            </span>
+                            <h3 className="text-xs font-bold text-slate-900">
+                              Next Follow-Up Reminder
+                            </h3>
+                          </div>
+
+                          <div className="space-y-2">
+                            <textarea
+                              rows={2}
+                              value={followUpText}
+                              onChange={(e) => setFollowUpText(e.target.value)}
+                              placeholder="e.g., Review APS & submit TU Munich portal before deadline..."
+                              className="w-full rounded-xl border border-amber-200 bg-white px-2.5 py-2 text-xs text-slate-800 outline-none focus:border-[#1D4ED8] resize-none"
+                            />
+                            <input
+                              type="text"
+                              value={followUpScheduled}
+                              onChange={(e) => setFollowUpScheduled(e.target.value)}
+                              placeholder="e.g., Dec 28, 2026 · 11:00 AM PKT"
+                              className="w-full rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-[#1D4ED8]"
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={savingFollowUp}
+                              onClick={() => handleSaveFollowUp()}
+                              className="py-1.5 px-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition disabled:opacity-50"
+                            >
+                              {savingFollowUp ? "Saving..." : "Save Reminder"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingFollowUp}
+                              onClick={handleSnoozeFollowUp}
+                              className="py-1.5 px-2 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-semibold hover:bg-amber-100 transition"
+                            >
+                              Snooze +1 Day
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 space-y-3">
+                          <h3 className="text-xs font-bold text-emerald-900">
+                            Direct Student Communication
+                          </h3>
+                          <p className="text-[11px] text-emerald-800">
+                            Prepare instant missing document requests or application status updates
+                            for {activeProfile.fullName}.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={openWhatsAppComposer}
+                            className="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            Open WhatsApp Quick Message
                           </button>
                         </div>
                       </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            )}
-          </section>
-        </div>
-      </div>
+            </>
+          )}
+        </section>
+      </main>
 
-      {/* Create New Student Vault Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-[60] bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 shadow-xl space-y-5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="font-display font-bold text-lg text-slate-900">
-                Create Student Vault
-              </h3>
+      {/* ==================== MODAL: FORWARD NEW APPLICATION ==================== */}
+      {showAddAppModal && activeProfile && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowAddAppModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#1E3A8A] text-white px-5 py-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">Log Forwarded University Application</h3>
+                <p className="text-[11px] text-blue-200">
+                  Student: <span className="font-semibold text-white">{activeProfile.fullName}</span>
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                aria-label="Close modal"
+                onClick={() => setShowAddAppModal(false)}
+                className="text-blue-200 hover:text-white p-1"
               >
-                <X className="h-5 w-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleCreateNewVault} className="space-y-4">
+
+            <form onSubmit={handleSubmitNewApplication} className="p-5 space-y-3.5 text-xs">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Student Full Name *
+                <label className="block font-semibold text-slate-700 mb-1">
+                  University Name *
                 </label>
                 <input
-                  type="text"
                   required
-                  value={newFullName}
-                  onChange={(e) => setNewFullName(e.target.value)}
-                  placeholder="Ayesha Siddiqui"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]"
+                  type="text"
+                  value={appUni}
+                  onChange={(e) => setAppUni(e.target.value)}
+                  placeholder="e.g., Technical University of Munich"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
                 />
               </div>
+
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Student ID (optional — auto-generated if blank)
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Program / Degree *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={appProgram}
+                  onChange={(e) => setAppProgram(e.target.value)}
+                  placeholder="e.g., MSc Informatics"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Country</label>
+                  <select
+                    value={appCountry}
+                    onChange={(e) => setAppCountry(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none"
+                  >
+                    {COUNTRY_OPTIONS.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Intake</label>
+                  <select
+                    value={appIntake}
+                    onChange={(e) => setAppIntake(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none"
+                  >
+                    {INTAKE_OPTIONS.map((intake) => (
+                      <option key={intake} value={intake}>
+                        {intake}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Portal Type</label>
+                  <select
+                    value={appPortalType}
+                    onChange={(e) => setAppPortalType(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none"
+                  >
+                    {PORTAL_TYPE_OPTIONS.map((pt) => (
+                      <option key={pt} value={pt}>
+                        {pt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Deadline *</label>
+                  <input
+                    required
+                    type="text"
+                    value={appDeadline}
+                    onChange={(e) => setAppDeadline(e.target.value)}
+                    placeholder="e.g., Jan 31, 2027"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Initial Status</label>
+                  <select
+                    value={appStatus}
+                    onChange={(e) => setAppStatus(e.target.value as ApplicationStatus)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none"
+                  >
+                    {APPLICATION_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Portal URL (Optional)
+                  </label>
+                  <input
+                    type="url"
+                    value={appPortalUrl}
+                    onChange={(e) => setAppPortalUrl(e.target.value)}
+                    placeholder="https://my.uni-assist.de/..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Counselor Notes (Optional)
                 </label>
                 <input
                   type="text"
-                  value={newStudentId}
-                  onChange={(e) => setNewStudentId(e.target.value)}
-                  placeholder="STU-2026-1042"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]"
+                  value={appNotes}
+                  onChange={(e) => setAppNotes(e.target.value)}
+                  placeholder="e.g., VPD requested, waiting on IELTS verification"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Email</label>
-                  <input
-                    type="email"
-                    value={newEmail}
-                    onChange={(e) => setNewEmail(e.target.value)}
-                    placeholder="student@email.com"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Phone</label>
-                  <input
-                    type="text"
-                    value={newPhone}
-                    onChange={(e) => setNewPhone(e.target.value)}
-                    placeholder="+92 300 0000000"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]"
-                  />
-                </div>
-              </div>
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  onClick={() => setShowAddAppModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={creatingVault}
-                  className="px-4 py-2 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  disabled={savingApp}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white font-semibold shadow-sm disabled:opacity-50"
                 >
-                  {creatingVault ? "Creating..." : "Create & Open Vault"}
+                  {savingApp && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Save Application
                 </button>
               </div>
             </form>
@@ -1969,66 +3548,181 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         </div>
       )}
 
-      {/* Document Preview Modal */}
-      {previewDoc && (
-        <div className="fixed inset-0 z-[60] bg-slate-950/75 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full h-[85vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-slate-900 truncate">
-                  {previewDoc.doc.fileName}
+      {/* ==================== MODAL: NEW STUDENT VAULT ==================== */}
+      {showNewStudentModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowNewStudentModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#1E3A8A] text-white px-5 py-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">Create New Student Vault</h3>
+                <p className="text-[11px] text-blue-200">
+                  Add a student profile for document storage & AutoFill
                 </p>
-                <p className="text-xs text-slate-500">
-                  {VAULT_DOC_TYPE_META[previewDoc.doc.docType as VaultDocType]?.label ||
-                    previewDoc.doc.docType}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewStudentModal(false)}
+                className="text-blue-200 hover:text-white p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateStudent} className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Student Full Name *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={newStudentName}
+                  onChange={(e) => setNewStudentName(e.target.value)}
+                  placeholder="e.g., Ayesha Khan"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Student ID (Optional — auto-generated if blank)
+                </label>
+                <input
+                  type="text"
+                  value={newStudentId}
+                  onChange={(e) => setNewStudentId(e.target.value)}
+                  placeholder="e.g., STU-AYESHA-2027"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Email Address</label>
+                <input
+                  type="email"
+                  value={newStudentEmail}
+                  onChange={(e) => setNewStudentEmail(e.target.value)}
+                  placeholder="student@email.com"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Phone / WhatsApp</label>
+                <input
+                  type="text"
+                  value={newStudentPhone}
+                  onChange={(e) => setNewStudentPhone(e.target.value)}
+                  placeholder="+92 300 1234567"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewStudentModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingStudent}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white font-semibold shadow-sm disabled:opacity-50"
+                >
+                  {creatingStudent && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Create Vault
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: DOCUMENT PREVIEW ==================== */}
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            setPreviewDoc(null);
+            if (previewUrl) {
+              URL.revokeObjectURL(previewUrl);
+              setPreviewUrl(null);
+            }
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-4xl h-[82vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#1E3A8A] text-white px-5 py-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold truncate">{previewDoc.fileName}</h3>
+                <p className="text-[11px] text-blue-200">
+                  {VAULT_DOC_TYPE_META[previewDoc.docType as VaultDocType]?.label ||
+                    previewDoc.docType}
+                  {previewDoc.fileSizeBytes ? ` · ${formatFileSize(previewDoc.fileSizeBytes)}` : ""}
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleDownloadDoc(previewDoc.doc)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  onClick={() => handleDownloadDoc(previewDoc)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs font-bold"
                 >
-                  <Download className="h-3.5 w-3.5" />
+                  <Download className="w-3.5 h-3.5" />
                   Download
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    URL.revokeObjectURL(previewDoc.objectUrl);
                     setPreviewDoc(null);
+                    if (previewUrl) {
+                      URL.revokeObjectURL(previewUrl);
+                      setPreviewUrl(null);
+                    }
                   }}
-                  className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
-                  aria-label="Close preview"
+                  className="text-blue-200 hover:text-white p-1"
                 >
-                  <X className="h-5 w-5" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
-            <div className="flex-1 bg-slate-100 overflow-auto flex items-center justify-center p-4">
-              {previewDoc.contentType.startsWith("image/") ? (
+
+            <div className="flex-1 bg-slate-100 flex items-center justify-center overflow-auto p-3">
+              {loadingPreview ? (
+                <div className="flex flex-col items-center gap-2 text-xs text-slate-600">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#1E3A8A]" />
+                  Loading secure vault preview...
+                </div>
+              ) : previewUrl && previewMime.startsWith("image/") ? (
                 <img
-                  src={previewDoc.objectUrl}
-                  alt={previewDoc.doc.fileName}
-                  className="max-w-full max-h-full object-contain rounded shadow"
+                  src={previewUrl}
+                  alt={previewDoc.fileName}
+                  className="max-w-full max-h-full rounded-lg shadow-sm object-contain"
                 />
-              ) : previewDoc.contentType === "application/pdf" ? (
+              ) : previewUrl && previewMime.includes("pdf") ? (
                 <iframe
-                  src={previewDoc.objectUrl}
-                  title={previewDoc.doc.fileName}
-                  className="w-full h-full bg-white rounded border border-slate-200"
+                  title={previewDoc.fileName}
+                  src={previewUrl}
+                  className="w-full h-full rounded-lg border border-slate-200 bg-white"
                 />
               ) : (
-                <div className="text-center space-y-3">
-                  <FileText className="h-12 w-12 text-slate-400 mx-auto" />
-                  <p className="text-sm text-slate-600">
-                    Inline preview is not available for this file format ({previewDoc.contentType}).
+                <div className="text-center space-y-3 p-8 bg-white rounded-2xl border border-slate-200">
+                  <FileText className="w-10 h-10 text-[#1E3A8A] mx-auto" />
+                  <p className="text-sm font-bold text-slate-800">{previewDoc.fileName}</p>
+                  <p className="text-xs text-slate-500">
+                    Inline preview is available for PDF and image files. Use Download to open this
+                    document locally.
                   </p>
                   <button
                     type="button"
-                    onClick={() => handleDownloadDoc(previewDoc.doc)}
-                    className="px-4 py-2 rounded-lg bg-[#1E3A8A] text-white text-xs font-bold cursor-pointer"
+                    onClick={() => handleDownloadDoc(previewDoc)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1E3A8A] text-white text-xs font-semibold hover:bg-[#1D4ED8]"
                   >
+                    <Download className="w-3.5 h-3.5" />
                     Download File
                   </button>
                 </div>
@@ -2037,6 +3731,284 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
           </div>
         </div>
       )}
+
+      {/* ==================== MODAL: WHATSAPP / EMAIL COMPOSER ==================== */}
+      {composer && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setComposer(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#1E3A8A] text-white px-5 py-3.5 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">{composer.title}</h3>
+                <p className="text-[11px] text-blue-200">To: {composer.recipientLabel}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComposer(null)}
+                className="text-blue-200 hover:text-white p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              {composer.subject && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Subject</label>
+                  <input
+                    type="text"
+                    value={composer.subject}
+                    onChange={(e) =>
+                      setComposer((prev) => (prev ? { ...prev, subject: e.target.value } : null))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Message</label>
+                <textarea
+                  rows={9}
+                  value={composer.body}
+                  onChange={(e) =>
+                    setComposer((prev) => (prev ? { ...prev, body: e.target.value } : null))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 outline-none focus:border-[#1D4ED8] leading-relaxed"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyToClipboard(
+                      composer.subject
+                        ? `Subject: ${composer.subject}\n\n${composer.body}`
+                        : composer.body,
+                      composer.mode === "whatsapp" ? "WhatsApp message" : "Email draft"
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Message
+                </button>
+                {composer.href && (
+                  <a
+                    href={composer.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white font-semibold ${
+                      composer.mode === "whatsapp"
+                        ? "bg-emerald-600 hover:bg-emerald-700"
+                        : "bg-[#1E3A8A] hover:bg-[#1D4ED8]"
+                    }`}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    {composer.mode === "whatsapp" ? "Open WhatsApp" : "Open Email App"}
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TOAST CONTAINER ==================== */}
+      <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-3 sm:px-0">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto rounded-xl px-4 py-3 shadow-lg border text-xs font-semibold flex items-center gap-2 ${
+              t.type === "success"
+                ? "bg-emerald-900 text-white border-emerald-700"
+                : t.type === "error"
+                ? "bg-rose-900 text-white border-rose-700"
+                : "bg-slate-900 text-white border-slate-700"
+            }`}
+          >
+            {t.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+            ) : t.type === "error" ? (
+              <AlertCircle className="w-4 h-4 text-rose-300 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-blue-300 shrink-0" />
+            )}
+            <span className="leading-snug">{t.text}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ============================================
+// SUB-COMPONENT: SAVED DOCUMENT ROW
+// ============================================
+interface DocumentRowProps {
+  doc: StudentVaultDocItem;
+  isEditing: boolean;
+  editingName: string;
+  editingType: VaultDocType;
+  savingEdit: boolean;
+  confirmDelete: boolean;
+  deleting: boolean;
+  onEditNameChange: (val: string) => void;
+  onEditTypeChange: (val: VaultDocType) => void;
+  onStartEdit: () => void;
+  onCancelEdit: () => void;
+  onSaveEdit: () => void;
+  onPreview: () => void;
+  onDownload: () => void;
+  onRequestDelete: () => void;
+  onCancelDelete: () => void;
+  onConfirmDelete: () => void;
+}
+
+const DocumentRow: React.FC<DocumentRowProps> = ({
+  doc,
+  isEditing,
+  editingName,
+  editingType,
+  savingEdit,
+  confirmDelete,
+  deleting,
+  onEditNameChange,
+  onEditTypeChange,
+  onStartEdit,
+  onCancelEdit,
+  onSaveEdit,
+  onPreview,
+  onDownload,
+  onRequestDelete,
+  onCancelDelete,
+  onConfirmDelete,
+}) => {
+  const typeLabel = VAULT_DOC_TYPE_META[doc.docType as VaultDocType]?.label || doc.docType;
+
+  if (isEditing) {
+    return (
+      <div className="rounded-xl border border-blue-300 bg-blue-50/40 p-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
+        <input
+          type="text"
+          value={editingName}
+          onChange={(e) => onEditNameChange(e.target.value)}
+          className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium outline-none focus:border-[#1D4ED8]"
+        />
+        <select
+          value={editingType}
+          onChange={(e) => onEditTypeChange(e.target.value as VaultDocType)}
+          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium outline-none"
+        >
+          {Object.entries(VAULT_DOC_TYPE_META).map(([k, m]) => (
+            <option key={k} value={k}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={savingEdit}
+            onClick={onSaveEdit}
+            className="px-3 py-1.5 rounded-lg bg-[#1E3A8A] text-white text-xs font-semibold hover:bg-[#1D4ED8] disabled:opacity-50"
+          >
+            {savingEdit ? "Saving..." : "Save"}
+          </button>
+          <button
+            type="button"
+            onClick={onCancelEdit}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 text-xs font-medium hover:bg-slate-50"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white hover:border-slate-300 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 transition">
+      <div className="flex items-start gap-3 min-w-0">
+        <div className="w-9 h-9 rounded-xl bg-blue-50 text-[#1E3A8A] flex items-center justify-center shrink-0">
+          <FileText className="w-4 h-4" />
+        </div>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs font-bold text-slate-900 truncate">{doc.fileName}</p>
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+              {typeLabel}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            {doc.fileSizeBytes ? `${formatFileSize(doc.fileSizeBytes)} · ` : ""}
+            Uploaded by {doc.uploadedBy === "student" ? "Student" : "Counselor"} ·{" "}
+            {formatShortDate(doc.uploadedAt)}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5 shrink-0">
+        {confirmDelete ? (
+          <>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={onConfirmDelete}
+              className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 disabled:opacity-50"
+            >
+              {deleting ? "Deleting..." : "Confirm Delete"}
+            </button>
+            <button
+              type="button"
+              onClick={onCancelDelete}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs font-medium hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={onPreview}
+              title="Preview document"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Preview
+            </button>
+            <button
+              type="button"
+              onClick={onStartEdit}
+              title="Rename or move category"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Move
+            </button>
+            <button
+              type="button"
+              onClick={onDownload}
+              title="Download document"
+              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRequestDelete}
+              title="Delete document"
+              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 text-slate-500 hover:text-rose-600 transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }

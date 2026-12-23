@@ -1,0 +1,1323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UniHelp Consultants — Counselor Workspace & Student Document Vault</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Font: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+          colors: {
+            brand: {
+              dark: '#1E3A8A',
+              primary: '#1D4ED8',
+              deep: '#172554',
+              gold: '#FACC15',
+              goldHover: '#EAB308'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background-color: #F4F6FA;
+      color: #0F172A;
+    }
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
+    .tab-active {
+      color: #1E3A8A;
+      border-bottom: 2px solid #1E3A8A;
+      font-weight: 600;
+    }
+    .drop-zone-active {
+      border-color: #1D4ED8 !important;
+      background-color: #EFF6FF !important;
+    }
+    @keyframes slideInRight {
+      from { transform: translateX(100%); opacity: 0; }
+      to { transform: translateX(0); opacity: 1; }
+    }
+    .toast-enter { animation: slideInRight 0.25s ease-out forwards; }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: scale(0.97); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    .modal-enter { animation: fadeIn 0.2s ease-out forwards; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- ==================== TOP BRAND HEADER BAR ==================== -->
+  <header class="px-3 sm:px-6 pt-3 sm:pt-4">
+    <div class="max-w-[1600px] mx-auto bg-gradient-to-r from-[#1E3A8A] via-[#1E3A8A] to-[#1D4ED8] text-white rounded-2xl shadow-md px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <!-- Left: Breadcrumb & Active Student Identity -->
+      <div class="min-w-0">
+        <div class="flex items-center gap-1.5 text-xs sm:text-sm text-blue-200 mb-1">
+          <button onclick="showToast('Navigated back to Admin Dashboard overview', 'info')" class="hover:text-white transition flex items-center gap-1">
+            <span>←</span> Admin Dashboard
+          </button>
+          <span class="opacity-60">/</span>
+          <span class="text-white/90 font-medium">Student Document Vault</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <h1 id="headerStudentName" class="text-xl sm:text-2xl font-bold tracking-tight">Main Imad shah</h1>
+          <span id="headerStudentId" class="text-xs sm:text-sm font-mono bg-white/10 border border-white/15 px-2 py-0.5 rounded-md text-blue-100">STU-MAINIMADSH-7535</span>
+          <span id="headerStudentEmail" class="text-xs sm:text-sm text-blue-100">mian.imadshahmath@gmail.com</span>
+          <!-- Student Status Selector -->
+          <select id="headerStatusSelect" onchange="updateStudentStatus(this.value)" class="text-xs font-semibold rounded-full px-2.5 py-0.5 bg-amber-400/20 text-amber-300 border border-amber-300/40 focus:outline-none focus:ring-2 focus:ring-yellow-400 cursor-pointer">
+            <option value="Verified" class="text-slate-900 bg-white">● Verified</option>
+            <option value="Draft" class="text-slate-900 bg-white">● Draft</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Right: Action Buttons -->
+      <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 shrink-0">
+        <button onclick="openAddAppModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs sm:text-sm font-semibold shadow-sm transition active:scale-[0.98]">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+          Forward New Application
+        </button>
+        <button onclick="openSyncModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs sm:text-sm font-medium transition">
+          <svg class="w-4 h-4 text-blue-200" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z"/></svg>
+          Extension & Sync
+        </button>
+        <button onclick="triggerAutoReadCV()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-blue-50 text-[#1E3A8A] text-xs sm:text-sm font-semibold shadow-sm transition active:scale-[0.98]">
+          <svg class="w-4 h-4 text-amber-500" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+          Auto-Read CV
+        </button>
+        <button onclick="triggerGeminiOCR()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs sm:text-sm font-bold shadow-sm transition active:scale-[0.98]">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"/></svg>
+          Gemini AI OCR
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== MAIN WORKSPACE LAYOUT ==================== -->
+  <main class="max-w-[1600px] w-full mx-auto px-3 sm:px-6 py-4 flex-1 flex flex-col lg:flex-row gap-4 sm:gap-5">
+
+    <!-- ==================== LEFT STICKY SIDEBAR ==================== -->
+    <aside class="w-full lg:w-[300px] xl:w-[310px] shrink-0 flex flex-col gap-4 lg:sticky lg:top-4 lg:self-start">
+      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden flex flex-col">
+        <!-- Sidebar Header -->
+        <div class="p-4 border-b border-slate-100">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2 text-slate-800 font-bold text-sm">
+              <svg class="w-4 h-4 text-[#1E3A8A]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+              <span>All Students <span id="sidebarStudentCount" class="text-slate-400 font-medium">(5)</span></span>
+            </div>
+            <button onclick="openNewStudentModal()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition">
+              <span>+ New</span>
+            </button>
+          </div>
+          <!-- Search Input -->
+          <div class="relative mb-3">
+            <svg class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+            <input id="studentSearch" oninput="renderStudentList()" type="text" placeholder="Search student name or ID..." class="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 outline-none transition" />
+          </div>
+          <!-- Filter Tabs -->
+          <div class="grid grid-cols-3 bg-slate-100 p-1 rounded-xl text-xs font-medium">
+            <button onclick="setStudentFilter('All')" id="filterAll" class="py-1.5 rounded-lg bg-white text-[#1E3A8A] shadow-sm font-semibold transition">All</button>
+            <button onclick="setStudentFilter('Verified')" id="filterVerified" class="py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Verified</button>
+            <button onclick="setStudentFilter('Draft')" id="filterDraft" class="py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition">Draft</button>
+          </div>
+        </div>
+
+        <!-- Clickable Student List -->
+        <div id="studentList" class="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
+          <!-- Rendered by JS -->
+        </div>
+
+        <!-- Bottom: AutoFill Chrome Extension Card -->
+        <div class="p-3.5 bg-slate-50/80 border-t border-slate-200/80">
+          <div class="flex items-start gap-2.5 mb-3">
+            <div class="w-9 h-9 rounded-xl bg-[#1E3A8A] text-[#FACC15] flex items-center justify-center shrink-0 shadow-sm">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z"/></svg>
+            </div>
+            <div>
+              <h4 class="text-xs font-bold text-slate-800">AutoFill Chrome Extension</h4>
+              <p class="text-[11px] text-slate-500">Download & sync with portal</p>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="showToast('Downloading UniHelp_AutoFill_v2.4.zip...', 'success')" class="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs font-bold shadow-sm transition">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+              Download .zip
+            </button>
+            <button onclick="openSyncModal()" class="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition">
+              <svg class="w-3.5 h-3.5 text-yellow-300" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
+              Sync Token
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================== RIGHT MAIN WORKSPACE ==================== -->
+    <section class="flex-1 min-w-0 flex flex-col gap-4">
+
+      <!-- 1. KPI SUMMARY STRIP (Dynamic per student) -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
+        <!-- Total Applications Forwarded -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-3.5 flex flex-col justify-between">
+          <div class="flex items-center justify-between text-xs font-medium text-slate-500 mb-1.5">
+            <span>Total Forwarded</span>
+            <span class="w-7 h-7 rounded-lg bg-blue-50 text-[#1D4ED8] flex items-center justify-center">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg>
+            </span>
+          </div>
+          <div class="flex items-baseline gap-1.5">
+            <span id="kpiTotalApps" class="text-2xl font-extrabold text-slate-900">0</span>
+            <span class="text-xs text-slate-500 font-medium">Total</span>
+          </div>
+          <p id="kpiTotalSub" class="text-[11px] text-blue-700 font-medium mt-1">Across portals</p>
+        </div>
+
+        <!-- Under Review / Pending -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-3.5 flex flex-col justify-between">
+          <div class="flex items-center justify-between text-xs font-medium text-slate-500 mb-1.5">
+            <span>Under Review</span>
+            <span class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            </span>
+          </div>
+          <div class="flex items-baseline gap-1.5">
+            <span id="kpiPendingApps" class="text-2xl font-extrabold text-slate-900">0</span>
+            <span class="text-xs text-amber-600 font-medium">Pending</span>
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1">Forwarded / Review</p>
+        </div>
+
+        <!-- Offers Received -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-3.5 flex flex-col justify-between">
+          <div class="flex items-center justify-between text-xs font-medium text-slate-500 mb-1.5">
+            <span>Offers Received</span>
+            <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            </span>
+          </div>
+          <div class="flex items-baseline gap-1.5">
+            <span id="kpiOffers" class="text-2xl font-extrabold text-emerald-700">0</span>
+            <span class="text-xs text-emerald-600 font-medium">Admits</span>
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1">Cond. / Uncond.</p>
+        </div>
+
+        <!-- Missing Docs / Action Needed -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-3.5 flex flex-col justify-between">
+          <div class="flex items-center justify-between text-xs font-medium text-slate-500 mb-1.5">
+            <span>Missing Docs</span>
+            <span class="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+            </span>
+          </div>
+          <div class="flex items-baseline gap-1.5">
+            <span id="kpiMissingDocs" class="text-2xl font-extrabold text-rose-600">0</span>
+            <span class="text-xs text-rose-500 font-medium">Action</span>
+          </div>
+          <button onclick="switchTab('appDocs')" class="text-left text-[11px] text-rose-600 hover:underline font-medium mt-1">View checklist →</button>
+        </div>
+
+        <!-- Nearest Upcoming Deadline -->
+        <div class="col-span-2 sm:col-span-1 bg-gradient-to-br from-[#1E3A8A] to-[#1D4ED8] text-white rounded-2xl shadow-sm p-3.5 flex flex-col justify-between">
+          <div class="flex items-center justify-between text-xs font-medium text-blue-200 mb-1.5">
+            <span>Nearest Deadline</span>
+            <span class="w-7 h-7 rounded-lg bg-white/15 text-[#FACC15] flex items-center justify-center">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+            </span>
+          </div>
+          <div id="kpiDeadlineDate" class="text-lg font-extrabold text-[#FACC15] leading-tight">Jan 15, 2027</div>
+          <p id="kpiDeadlineUni" class="text-[11px] text-blue-100 truncate mt-1">TU Munich – MSc Informatics</p>
+        </div>
+      </div>
+
+      <!-- 2. MAIN WORKSPACE CARD (Tabs + Content) -->
+      <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden flex flex-col">
+        <!-- Tab Bar -->
+        <div class="border-b border-slate-200 px-3 sm:px-5 flex flex-wrap items-center justify-between gap-2 bg-white">
+          <nav class="flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar">
+            <button onclick="switchTab('overview')" data-tab="overview" class="tab-btn tab-active whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/></svg>
+              Overview & Applications <span id="tabAppsCount" class="ml-0.5 text-xs px-1.5 py-0.2 rounded-full bg-blue-50 text-[#1E3A8A]">(0)</span>
+            </button>
+            <button onclick="switchTab('appDocs')" data-tab="appDocs" class="tab-btn text-slate-600 hover:text-slate-900 whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+              Application Documents <span id="tabAppDocsCount" class="ml-0.5 text-xs text-slate-400">(0)</span>
+            </button>
+            <button onclick="switchTab('otherDocs')" data-tab="otherDocs" class="tab-btn text-slate-600 hover:text-slate-900 whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 19a2 2 0 01-2-2V7a2 2 0 012-2h4l2 2h4a2 2 0 012 2v1M5 19h14a2 2 0 002-2v-5a2 2 0 00-2-2H9a2 2 0 00-2 2v5a2 2 0 01-2 2z"/></svg>
+              Other Important Docs <span id="tabOtherDocsCount" class="ml-0.5 text-xs text-slate-400">(1)</span>
+            </button>
+            <button onclick="switchTab('aiProfile')" data-tab="aiProfile" class="tab-btn text-slate-600 hover:text-slate-900 whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+              AI Profile & Details <span id="tabProfileCount" class="ml-0.5 text-xs text-slate-400">(42/54)</span>
+            </button>
+            <button onclick="switchTab('timeline')" data-tab="timeline" class="tab-btn text-slate-600 hover:text-slate-900 whitespace-nowrap px-3 py-3.5 text-xs sm:text-sm flex items-center gap-1.5 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/></svg>
+              Case Timeline & Notes
+            </button>
+          </nav>
+
+          <button onclick="copyPortalLink('https://portal.unihelpconsultants.com/upload/' + currentStudent.id)" class="text-xs font-semibold text-[#1E3A8A] hover:text-[#1D4ED8] flex items-center gap-1 py-2 whitespace-nowrap">
+            <span>↗</span> Student Upload Portal
+          </button>
+        </div>
+
+        <!-- Tab Content Panels -->
+        <div class="p-4 sm:p-6">
+
+          <!-- ========== TAB 1: OVERVIEW & APPLICATIONS ========== -->
+          <div id="panel-overview" class="tab-panel space-y-5">
+            <!-- Header & Log Button -->
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h2 class="text-base sm:text-lg font-bold text-slate-900">Applications Forwarded Tracker</h2>
+                <p class="text-xs text-slate-500">Track every university submission, portal type, deadline, and update statuses in real time.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <select id="appCountryFilter" onchange="renderApplications()" class="text-xs rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-700 outline-none focus:border-[#1D4ED8]">
+                  <option value="ALL">All Countries</option>
+                  <option value="Germany">Germany</option>
+                  <option value="Italy">Italy</option>
+                  <option value="UK">United Kingdom</option>
+                  <option value="Finland">Finland</option>
+                </select>
+                <button onclick="openAddAppModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition">
+                  <span>+ Log Forwarded Application</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Interactive Applications Table -->
+            <div class="border border-slate-200 rounded-2xl overflow-hidden">
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse min-w-[820px]">
+                  <thead>
+                    <tr class="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-semibold">
+                      <th class="px-4 py-3">University & Program</th>
+                      <th class="px-3 py-3">Country</th>
+                      <th class="px-3 py-3">Intake & Portal</th>
+                      <th class="px-3 py-3">Forwarded / Deadline</th>
+                      <th class="px-3 py-3">Application Status</th>
+                      <th class="px-4 py-3 text-right">Quick Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="applicationsTableBody" class="divide-y divide-slate-100 text-xs">
+                    <!-- Rendered by JS -->
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Inline Counselor Quick Widgets: Visa Milestone + Quick Actions -->
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
+              <!-- Visa & Milestone Readiness Tracker -->
+              <div class="lg:col-span-2 bg-slate-50/80 border border-slate-200/80 rounded-2xl p-4">
+                <div class="flex items-center justify-between mb-3">
+                  <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700">Visa & Post-Admit Milestone Readiness</h3>
+                  <span id="milestonePercent" class="text-xs font-bold text-[#1E3A8A] bg-blue-100 px-2 py-0.5 rounded-full">25% Ready</span>
+                </div>
+                <div id="milestoneSteps" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <!-- Rendered by JS -->
+                </div>
+              </div>
+
+              <!-- Quick Counselor Actions -->
+              <div class="bg-slate-50/80 border border-slate-200/80 rounded-2xl p-4 flex flex-col justify-between gap-2.5">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-700">Counselor Quick Actions</h3>
+                <div class="space-y-2">
+                  <button onclick="sendWhatsAppReminder()" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">
+                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.816 9.816 0 0012.04 2z"/></svg>
+                    Request Missing Docs (WhatsApp)
+                  </button>
+                  <button onclick="showToast('Email draft prepared for ' + currentStudent.email, 'info')" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold transition">
+                    <svg class="w-4 h-4 text-[#1E3A8A]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
+                    Send Status Update Email
+                  </button>
+                  <button onclick="showToast('Generating Student Dossier PDF for ' + currentStudent.name + '...', 'success')" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs font-bold transition">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                    Export Student Dossier PDF
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ========== TAB 2: APPLICATION DOCUMENTS (Checklist) ========== -->
+          <div id="panel-appDocs" class="tab-panel hidden space-y-5">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h2 class="text-base sm:text-lg font-bold text-slate-900">Smart Document Readiness Checklist</h2>
+                <p class="text-xs text-slate-500">Required academic & admission documents mapped for university portal submissions.</p>
+              </div>
+              <div class="flex items-center gap-3">
+                <div class="text-right">
+                  <div id="checklistSummaryText" class="text-xs font-bold text-slate-800">5 of 8 Ready</div>
+                  <div class="w-28 h-1.5 bg-slate-200 rounded-full overflow-hidden mt-1">
+                    <div id="checklistProgressBar" class="h-full bg-[#1D4ED8] rounded-full transition-all" style="width: 62%"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="docChecklistGrid" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <!-- Rendered by JS -->
+            </div>
+          </div>
+
+          <!-- ========== TAB 3: OTHER IMPORTANT DOCS (Original Vault) ========== -->
+          <div id="panel-otherDocs" class="tab-panel hidden space-y-5">
+            <div>
+              <h2 class="text-base sm:text-lg font-bold text-slate-900">Other Important & Supporting Documents</h2>
+              <p class="text-xs text-slate-500 mt-0.5">Personal archive for bank statements, blocked accounts, APS certificates, offer letters, visa copies, affidavits, and sponsor records.</p>
+            </div>
+
+            <!-- Drag and Drop Zone -->
+            <div id="dropZone"
+              ondragover="event.preventDefault(); this.classList.add('drop-zone-active')"
+              ondragleave="this.classList.remove('drop-zone-active')"
+              ondrop="handleFileDrop(event)"
+              onclick="document.getElementById('hiddenFileInput').click()"
+              class="border-2 border-dashed border-slate-300 hover:border-[#1D4ED8] hover:bg-blue-50/40 rounded-2xl p-8 text-center cursor-pointer transition">
+              <input id="hiddenFileInput" type="file" class="hidden" onchange="handleFileSelect(event)" />
+              <div class="w-10 h-10 rounded-full bg-blue-50 text-[#1E3A8A] flex items-center justify-center mx-auto mb-2.5">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+              </div>
+              <p class="text-sm font-bold text-slate-800">Drop Bank Statements, Blocked Account, APS, CNIC, Visa, or Other Important Docs</p>
+              <p class="text-xs text-slate-500 mt-1">Files auto-sort into Application Documents or Other Important Docs (PDF, JPG, PNG, DOC, DOCX — max 15 MB each)</p>
+            </div>
+
+            <!-- Saved Files List -->
+            <div>
+              <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+                <h3 class="text-sm font-bold text-slate-800">Saved Other Important Files <span id="savedFilesCount" class="text-slate-500">(1)</span></h3>
+                <div class="relative w-full sm:w-60">
+                  <svg class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                  <input id="otherDocFilter" oninput="renderOtherDocs()" type="text" placeholder="Filter files..." class="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none" />
+                </div>
+              </div>
+              <div id="otherDocsList" class="space-y-2.5">
+                <!-- Rendered by JS -->
+              </div>
+            </div>
+          </div>
+
+          <!-- ========== TAB 4: AI PROFILE & DETAILS (42/54) ========== -->
+          <div id="panel-aiProfile" class="tab-panel hidden space-y-5">
+            <div class="bg-blue-50/70 border border-blue-200/70 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-md bg-[#FACC15] text-[#172554] text-[10px] font-bold uppercase tracking-wider">Gemini AI OCR</span>
+                  <h2 class="text-sm sm:text-base font-bold text-slate-900">Extracted Student Profile</h2>
+                </div>
+                <p class="text-xs text-slate-600 mt-1">Structured fields synced with the AutoFill Chrome Extension. Missing fields are highlighted for quick review.</p>
+              </div>
+              <div class="shrink-0 w-full sm:w-48">
+                <div class="flex justify-between text-xs font-bold mb-1">
+                  <span class="text-[#1E3A8A]">Completion</span>
+                  <span id="aiProfileScore" class="text-slate-800">42 / 54 (78%)</span>
+                </div>
+                <div class="w-full h-2 bg-white rounded-full overflow-hidden border border-blue-200">
+                  <div id="aiProfileBar" class="h-full bg-[#1D4ED8] rounded-full transition-all" style="width: 78%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="aiProfileFields" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              <!-- Rendered by JS -->
+            </div>
+            <div class="flex justify-end">
+              <button onclick="saveAIProfile()" class="px-4 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm transition">
+                Save Profile Changes
+              </button>
+            </div>
+          </div>
+
+          <!-- ========== TAB 5: CASE TIMELINE & COUNSELOR NOTES ========== -->
+          <div id="panel-timeline" class="tab-panel hidden">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              <!-- Left: Timeline & Add Note -->
+              <div class="lg:col-span-2 space-y-4">
+                <div>
+                  <h2 class="text-base font-bold text-slate-900">Case Timeline & Activity Log</h2>
+                  <p class="text-xs text-slate-500">Chronological audit trail of documents, applications, and counselor updates.</p>
+                </div>
+
+                <!-- Add Note Box -->
+                <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
+                  <textarea id="newNoteText" rows="2" placeholder="Write a counselor note (e.g., Called student about APS certificate deadline)..." class="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-xs outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 resize-none"></textarea>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="text-[11px] font-medium text-slate-500">Tag:</span>
+                      <select id="newNoteTag" class="text-xs rounded-lg border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700">
+                        <option value="General">Counselor Note</option>
+                        <option value="Application">Application</option>
+                        <option value="Document">Document</option>
+                        <option value="Visa">Visa / APS</option>
+                      </select>
+                    </div>
+                    <button onclick="addCounselorNote()" class="px-3.5 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition">
+                      + Add Note
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Timeline List -->
+                <div id="timelineList" class="space-y-3 pl-2 border-l-2 border-slate-200 ml-2">
+                  <!-- Rendered by JS -->
+                </div>
+              </div>
+
+              <!-- Right: Follow-up Reminder & WhatsApp Widget -->
+              <div class="space-y-4">
+                <div class="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 space-y-3">
+                  <div class="flex items-center gap-2">
+                    <span class="w-7 h-7 rounded-lg bg-[#FACC15] text-[#172554] flex items-center justify-center">
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    </span>
+                    <h3 class="text-xs font-bold text-slate-900">Next Follow-Up Reminder</h3>
+                  </div>
+                  <p id="followUpText" class="text-xs text-slate-700 font-medium">Review APS & submit TU Munich portal before Jan 15, 2027.</p>
+                  <div class="flex items-center gap-2 text-[11px] text-amber-800 font-semibold">
+                    <span>Scheduled: Dec 28, 2026 · 11:00 AM PKT</span>
+                  </div>
+                  <button onclick="showToast('Follow-up reminder snoozed to tomorrow 10:00 AM', 'info')" class="w-full py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-semibold hover:bg-amber-100 transition">
+                    Reschedule Follow-Up
+                  </button>
+                </div>
+
+                <div class="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 space-y-3">
+                  <h3 class="text-xs font-bold text-emerald-900">Direct Student Communication</h3>
+                  <p class="text-[11px] text-emerald-800">Send instant document reminders or application updates to the student's WhatsApp.</p>
+                  <button onclick="sendWhatsAppReminder()" class="w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition">
+                    <span>Open WhatsApp Quick Message</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- Add Forwarded Application Modal -->
+  <div id="addAppModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="modal-enter bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden">
+      <div class="bg-[#1E3A8A] text-white px-5 py-4 flex items-center justify-between">
+        <div>
+          <h3 class="text-sm font-bold">Log Forwarded University Application</h3>
+          <p class="text-[11px] text-blue-200">Student: <span id="modalStudentName" class="font-semibold text-white"></span></p>
+        </div>
+        <button onclick="closeModal('addAppModal')" class="text-blue-200 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <form onsubmit="submitNewApplication(event)" class="p-5 space-y-3.5 text-xs">
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">University Name *</label>
+          <input id="newAppUni" required type="text" placeholder="e.g., Technical University of Munich" class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none" />
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Program / Degree *</label>
+          <input id="newAppProgram" required type="text" placeholder="e.g., MSc Informatics" class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Country</label>
+            <select id="newAppCountry" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none">
+              <option value="Germany">Germany</option>
+              <option value="Italy">Italy</option>
+              <option value="UK">United Kingdom</option>
+              <option value="Finland">Finland</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Intake</label>
+            <select id="newAppIntake" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none">
+              <option value="Summer 2027">Summer 2027</option>
+              <option value="Winter 2027">Winter 2027</option>
+              <option value="Fall 2027">Fall 2027</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Portal Type</label>
+            <select id="newAppPortal" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none">
+              <option value="Uni-Assist">Uni-Assist</option>
+              <option value="Direct Portal">Direct Portal</option>
+              <option value="Universitaly">Universitaly</option>
+              <option value="UCAS">UCAS</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Deadline *</label>
+            <input id="newAppDeadline" required type="text" placeholder="e.g., Jan 31, 2027" class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none" />
+          </div>
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Initial Status</label>
+          <select id="newAppStatus" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none">
+            <option value="Forwarded">Forwarded</option>
+            <option value="Draft">Draft</option>
+            <option value="Ready to Forward">Ready to Forward</option>
+            <option value="Under Review">Under Review</option>
+          </select>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeModal('addAppModal')" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50">Cancel</button>
+          <button type="submit" class="px-4 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white font-semibold shadow-sm">Save Application</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- File Preview Modal -->
+  <div id="previewModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="modal-enter bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-xl overflow-hidden">
+      <div class="bg-[#1E3A8A] text-white px-5 py-3.5 flex items-center justify-between">
+        <h3 id="previewFileName" class="text-sm font-bold truncate pr-4">Document Preview</h3>
+        <button onclick="closeModal('previewModal')" class="text-blue-200 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <div class="p-8 bg-slate-50 text-center space-y-3">
+        <div class="w-14 h-14 rounded-2xl bg-blue-100 text-[#1E3A8A] flex items-center justify-center mx-auto">
+          <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+        </div>
+        <p class="text-sm font-bold text-slate-800">Secure Vault Document Viewer</p>
+        <p id="previewFileMeta" class="text-xs text-slate-500">Added by Counselor · Verified in Student Vault</p>
+        <div class="pt-3 flex justify-center gap-2">
+          <button onclick="showToast('Downloading file...', 'success'); closeModal('previewModal')" class="px-4 py-2 rounded-xl bg-[#1E3A8A] text-white text-xs font-semibold hover:bg-[#1D4ED8]">Download File</button>
+          <button onclick="closeModal('previewModal')" class="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sync Token Modal -->
+  <div id="syncModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="modal-enter bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
+      <div class="bg-[#1E3A8A] text-white px-5 py-3.5 flex items-center justify-between">
+        <h3 class="text-sm font-bold">AutoFill Chrome Extension Sync</h3>
+        <button onclick="closeModal('syncModal')" class="text-blue-200 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <div class="p-5 space-y-3 text-xs">
+        <p class="text-slate-600">Copy this student sync token and paste it into the UniHelp AutoFill Chrome Extension to populate Uni-Assist and university portals automatically.</p>
+        <div class="flex items-center gap-2">
+          <input id="syncTokenInput" readonly type="text" value="UH-SYNC-7535-IMAD-2026X" class="flex-1 font-mono text-xs px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-slate-800" />
+          <button onclick="copySyncToken()" class="px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] font-bold">Copy</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-xs w-full pointer-events-none"></div>
+
+  <!-- ==================== JAVASCRIPT ==================== -->
+  <script>
+    const STATUS_OPTIONS = [
+      'Draft', 'Ready to Forward', 'Forwarded', 'Under Review',
+      'Conditional Offer', 'Unconditional Offer', 'Rejected', 'Visa Applied'
+    ];
+
+    const STATUS_BADGE = {
+      'Draft': 'bg-slate-100 text-slate-700 border-slate-200',
+      'Ready to Forward': 'bg-indigo-50 text-indigo-700 border-indigo-200',
+      'Forwarded': 'bg-blue-50 text-blue-700 border-blue-200',
+      'Under Review': 'bg-amber-50 text-amber-800 border-amber-200',
+      'Conditional Offer': 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      'Unconditional Offer': 'bg-emerald-100 text-emerald-800 border-emerald-300',
+      'Rejected': 'bg-rose-50 text-rose-700 border-rose-200',
+      'Visa Applied': 'bg-purple-50 text-purple-700 border-purple-200'
+    };
+
+    const COUNTRY_BADGE = {
+      'Germany': '🇩🇪 Germany',
+      'Italy': '🇮🇹 Italy',
+      'UK': '🇬🇧 UK',
+      'Finland': '🇫🇮 Finland'
+    };
+
+    let students = [
+      {
+        id: 'STU-KHURSHAID-1042',
+        initials: 'KA',
+        name: 'Khurshaid Ali',
+        email: 'khurshaid.ali@gmail.com',
+        status: 'Verified',
+        profileComplete: 49,
+        profileTotal: 54,
+        followUp: 'Confirm blocked account opening receipt with student.',
+        milestones: [true, true, false, false],
+        applications: [
+          { id: 'a1', uni: 'RWTH Aachen University', program: 'MSc Computer Science', country: 'Germany', intake: 'Winter 2027', portal: 'Direct Portal', forwardedDate: '12/10/2026', deadline: 'Mar 01, 2027', status: 'Under Review' },
+          { id: 'a2', uni: 'University of Stuttgart', program: 'MSc INFOTECH', country: 'Germany', intake: 'Winter 2027', portal: 'Uni-Assist', forwardedDate: '12/15/2026', deadline: 'Jan 15, 2027', status: 'Conditional Offer' }
+        ],
+        checklist: [
+          { name: 'Passport', present: true, file: 'Passport_Khurshaid.pdf' },
+          { name: 'Transcripts', present: true, file: 'BS_Transcripts.pdf' },
+          { name: 'Degree Certificate', present: true, file: 'BS_Degree.pdf' },
+          { name: 'CV / Resume', present: true, file: 'Khurshaid_CV.pdf' },
+          { name: 'SOP / LOM', present: true, file: 'SOP_Germany.pdf' },
+          { name: 'LORs (2)', present: true, file: 'LORs_Merged.pdf' },
+          { name: 'IELTS / Language Cert', present: true, file: 'IELTS_7.0.pdf' },
+          { name: 'APS Certificate', present: false, file: '' }
+        ],
+        otherDocs: [
+          { id: 'd1', name: 'Bank_Statement_Khurshaid.pdf', category: 'Financial Record', addedBy: 'Counselor', date: '12/18/2026' }
+        ],
+        timeline: [
+          { tag: 'Application', text: 'Conditional Offer received from University of Stuttgart.', time: 'Dec 21, 2026 · 2:15 PM' },
+          { tag: 'Document', text: 'Bank statement uploaded to Other Important Docs.', time: 'Dec 18, 2026 · 11:00 AM' }
+        ]
+      },
+      {
+        id: 'STU-MAINIMADSH-7535',
+        initials: 'MS',
+        name: 'Main Imad shah',
+        email: 'mian.imadshahmath@gmail.com',
+        status: 'Verified',
+        profileComplete: 42,
+        profileTotal: 54,
+        followUp: 'Review APS & submit TU Munich portal before Jan 15, 2027.',
+        milestones: [true, false, false, false],
+        applications: [
+          { id: 'm1', uni: 'Technical University of Munich', program: 'MSc Informatics', country: 'Germany', intake: 'Summer 2027', portal: 'Uni-Assist', forwardedDate: '12/12/2026', deadline: 'Jan 15, 2027', status: 'Under Review' },
+          { id: 'm2', uni: 'RWTH Aachen University', program: 'MSc Data Science', country: 'Germany', intake: 'Winter 2027', portal: 'Direct Portal', forwardedDate: '12/18/2026', deadline: 'Mar 01, 2027', status: 'Forwarded' },
+          { id: 'm3', uni: 'University of Bonn', program: 'MSc Mathematics', country: 'Germany', intake: 'Summer 2027', portal: 'Direct Portal', forwardedDate: '12/05/2026', deadline: 'Jan 15, 2027', status: 'Conditional Offer' },
+          { id: 'm4', uni: 'Sapienza University of Rome', program: 'MSc Applied Mathematics', country: 'Italy', intake: 'Fall 2027', portal: 'Direct Portal', forwardedDate: '—', deadline: 'Feb 28, 2027', status: 'Ready to Forward' },
+          { id: 'm5', uni: 'University of Helsinki', program: 'MSc Mathematics & Stats', country: 'Finland', intake: 'Fall 2027', portal: 'Direct Portal', forwardedDate: '12/20/2026', deadline: 'Jan 20, 2027', status: 'Under Review' }
+        ],
+        checklist: [
+          { name: 'Passport', present: true, file: 'Imad_Passport.pdf' },
+          { name: 'Transcripts', present: true, file: 'MSc_Math_Transcript.pdf' },
+          { name: 'Degree Certificate', present: true, file: 'BS_Math_Degree.pdf' },
+          { name: 'CV / Resume', present: true, file: 'Mian Imad Shah_CV (2).pdf' },
+          { name: 'SOP / LOM', present: true, file: 'SOP_TUM_Imad.pdf' },
+          { name: 'LORs (2)', present: true, file: 'LOR_Prof_Ahmed.pdf' },
+          { name: 'IELTS / Language Cert', present: false, file: '' },
+          { name: 'APS Certificate', present: false, file: '' }
+        ],
+        otherDocs: [
+          { id: 'o1', name: 'Mian Imad Shah_CV (2).pdf', category: 'Other Supporting File', addedBy: 'Counselor', date: '12/22/2026' }
+        ],
+        timeline: [
+          { tag: 'Document', text: 'Mian Imad Shah_CV (2).pdf uploaded by Counselor.', time: 'Dec 22, 2026 · 4:30 PM' },
+          { tag: 'Application', text: 'Application forwarded to Technical University of Munich via Uni-Assist.', time: 'Dec 12, 2026 · 1:10 PM' },
+          { tag: 'Visa', text: 'APS Certificate pending — reminder sent to student.', time: 'Dec 10, 2026 · 10:05 AM' }
+        ]
+      },
+      {
+        id: 'STU-SAEED-8821',
+        initials: 'SA',
+        name: 'Saeed',
+        email: 'saeed.khan99@gmail.com',
+        status: 'Verified',
+        profileComplete: 52,
+        profileTotal: 54,
+        followUp: 'Book German Embassy appointment once health insurance arrives.',
+        milestones: [true, true, true, false],
+        applications: [
+          { id: 's1', uni: 'University of Passau', program: 'MSc Computer Science', country: 'Germany', intake: 'Summer 2027', portal: 'Uni-Assist', forwardedDate: '11/10/2026', deadline: 'Dec 15, 2026', status: 'Unconditional Offer' },
+          { id: 's2', uni: 'University of Manchester', program: 'MSc AI', country: 'UK', intake: 'Fall 2027', portal: 'Direct Portal', forwardedDate: '12/01/2026', deadline: 'Mar 31, 2027', status: 'Under Review' },
+          { id: 's3', uni: 'Politecnico di Milano', program: 'MSc Software Eng.', country: 'Italy', intake: 'Fall 2027', portal: 'Direct Portal', forwardedDate: '12/02/2026', deadline: 'Jan 30, 2027', status: 'Forwarded' }
+        ],
+        checklist: [
+          { name: 'Passport', present: true, file: 'Passport_Saeed.pdf' },
+          { name: 'Transcripts', present: true, file: 'Transcripts_Saeed.pdf' },
+          { name: 'Degree Certificate', present: true, file: 'Degree_Saeed.pdf' },
+          { name: 'CV / Resume', present: true, file: 'CV_Saeed.pdf' },
+          { name: 'SOP / LOM', present: true, file: 'SOP_Saeed.pdf' },
+          { name: 'LORs (2)', present: true, file: 'LORs_Saeed.pdf' },
+          { name: 'IELTS / Language Cert', present: true, file: 'IELTS_7.5.pdf' },
+          { name: 'APS Certificate', present: true, file: 'APS_Saeed.pdf' }
+        ],
+        otherDocs: [
+          { id: 'sd1', name: 'Blocked_Account_Fintiba.pdf', category: 'Blocked Account', addedBy: 'Counselor', date: '12/19/2026' },
+          { id: 'sd2', name: 'Passau_Offer_Letter.pdf', category: 'Offer Letter', addedBy: 'Student', date: '12/14/2026' }
+        ],
+        timeline: [
+          { tag: 'Visa', text: 'Fintiba blocked account confirmation uploaded.', time: 'Dec 19, 2026 · 3:00 PM' },
+          { tag: 'Application', text: 'Unconditional Offer received from University of Passau.', time: 'Dec 14, 2026 · 9:45 AM' }
+        ]
+      },
+      {
+        id: 'STU-SAEEDAHM-4109',
+        initials: 'SA',
+        name: 'Saeed Ahmad',
+        email: 'saeed.ahmad.edu@gmail.com',
+        status: 'Draft',
+        profileComplete: 21,
+        profileTotal: 54,
+        followUp: 'Collect academic transcripts and updated Europass CV.',
+        milestones: [false, false, false, false],
+        applications: [
+          { id: 'sa1', uni: 'University of Bologna', program: 'MSc Data Science', country: 'Italy', intake: 'Fall 2027', portal: 'Direct Portal', forwardedDate: '—', deadline: 'Feb 15, 2027', status: 'Draft' }
+        ],
+        checklist: [
+          { name: 'Passport', present: true, file: 'Passport_Draft.pdf' },
+          { name: 'Transcripts', present: false, file: '' },
+          { name: 'Degree Certificate', present: false, file: '' },
+          { name: 'CV / Resume', present: false, file: '' },
+          { name: 'SOP / LOM', present: false, file: '' },
+          { name: 'LORs (2)', present: false, file: '' },
+          { name: 'IELTS / Language Cert', present: false, file: '' },
+          { name: 'APS Certificate', present: false, file: '' }
+        ],
+        otherDocs: [],
+        timeline: [
+          { tag: 'General', text: 'Initial counseling profile created.', time: 'Dec 20, 2026 · 12:00 PM' }
+        ]
+      },
+      {
+        id: 'STU-SYEDASAD-6390',
+        initials: 'SU',
+        name: 'syed asad ullaah',
+        email: 'syed.asadullah@gmail.com',
+        status: 'Draft',
+        profileComplete: 18,
+        profileTotal: 54,
+        followUp: 'Schedule onboarding call for document upload portal walkthrough.',
+        milestones: [false, false, false, false],
+        applications: [],
+        checklist: [
+          { name: 'Passport', present: false, file: '' },
+          { name: 'Transcripts', present: false, file: '' },
+          { name: 'Degree Certificate', present: false, file: '' },
+          { name: 'CV / Resume', present: false, file: '' },
+          { name: 'SOP / LOM', present: false, file: '' },
+          { name: 'LORs (2)', present: false, file: '' },
+          { name: 'IELTS / Language Cert', present: false, file: '' },
+          { name: 'APS Certificate', present: false, file: '' }
+        ],
+        otherDocs: [],
+        timeline: [
+          { tag: 'General', text: 'Student registered via UniHelp portal.', time: 'Dec 22, 2026 · 9:15 AM' }
+        ]
+      }
+    ];
+
+    let activeStudentId = 'STU-MAINIMADSH-7535';
+    let studentFilter = 'All';
+    let activeTab = 'overview';
+    let currentStudent = students[1];
+
+    function init() {
+      selectStudent(activeStudentId);
+    }
+
+    function setStudentFilter(filter) {
+      studentFilter = filter;
+      ['All', 'Verified', 'Draft'].forEach(f => {
+        const btn = document.getElementById('filter' + f);
+        if (f === filter) {
+          btn.className = 'py-1.5 rounded-lg bg-white text-[#1E3A8A] shadow-sm font-semibold transition';
+        } else {
+          btn.className = 'py-1.5 rounded-lg text-slate-600 hover:text-slate-900 transition';
+        }
+      });
+      renderStudentList();
+    }
+
+    function renderStudentList() {
+      const q = document.getElementById('studentSearch').value.toLowerCase().trim();
+      const filtered = students.filter(s => {
+        const matchFilter = studentFilter === 'All' || s.status === studentFilter;
+        const matchSearch = !q || s.name.toLowerCase().includes(q) || s.id.toLowerCase().includes(q);
+        return matchFilter && matchSearch;
+      });
+      document.getElementById('sidebarStudentCount').textContent = `(${students.length})`;
+
+      const listEl = document.getElementById('studentList');
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">No students match your filter.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(s => {
+        const isActive = s.id === activeStudentId;
+        const fileCount = s.otherDocs.length + s.checklist.filter(c => c.present).length;
+        const appCount = s.applications.length;
+        return `
+          <button onclick="selectStudent('${s.id}')" class="w-full text-left px-4 py-3 flex items-center gap-3 transition ${isActive ? 'bg-blue-50/80 border-l-4 border-[#1E3A8A]' : 'hover:bg-slate-50 border-l-4 border-transparent'}">
+            <div class="w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shrink-0 ${isActive ? 'bg-[#1E3A8A] text-white shadow-sm' : 'bg-slate-100 text-slate-600'}">
+              ${s.initials}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-1">
+                <p class="text-xs font-bold truncate ${isActive ? 'text-[#1E3A8A]' : 'text-slate-800'}">${s.name}</p>
+                <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-blue-50 text-[#1D4ED8] shrink-0">${appCount} ${appCount === 1 ? 'app' : 'apps'}</span>
+              </div>
+              <div class="flex items-center gap-1.5 text-[11px] mt-0.5">
+                <span class="text-slate-500">${fileCount} ${fileCount === 1 ? 'file' : 'files'}</span>
+                <span class="text-slate-300">·</span>
+                <span class="${s.status === 'Verified' ? 'text-emerald-600 font-semibold' : 'text-slate-500'}">${s.status}</span>
+              </div>
+            </div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function selectStudent(id) {
+      activeStudentId = id;
+      currentStudent = students.find(s => s.id === id) || students[0];
+
+      // Update Top Header
+      document.getElementById('headerStudentName').textContent = currentStudent.name;
+      document.getElementById('headerStudentId').textContent = currentStudent.id;
+      document.getElementById('headerStudentEmail').textContent = currentStudent.email;
+      document.getElementById('headerStatusSelect').value = currentStudent.status;
+      document.getElementById('syncTokenInput').value = `UH-SYNC-${currentStudent.id.slice(-4)}-${currentStudent.initials}-2026X`;
+
+      renderStudentList();
+      updateKPIsAndCounts();
+      renderApplications();
+      renderMilestones();
+      renderChecklist();
+      renderOtherDocs();
+      renderAIProfile();
+      renderTimeline();
+    }
+
+    function updateStudentStatus(newStatus) {
+      currentStudent.status = newStatus;
+      currentStudent.timeline.unshift({
+        tag: 'General',
+        text: `Student status updated to ${newStatus} by Counselor.`,
+        time: 'Just now'
+      });
+      renderStudentList();
+      renderTimeline();
+      showToast(`Status updated to ${newStatus}`, 'success');
+    }
+
+    function updateKPIsAndCounts() {
+      const apps = currentStudent.applications;
+      const total = apps.length;
+      const pending = apps.filter(a => a.status === 'Forwarded' || a.status === 'Under Review').length;
+      const offers = apps.filter(a => a.status === 'Conditional Offer' || a.status === 'Unconditional Offer').length;
+      const missingDocs = currentStudent.checklist.filter(c => !c.present).length;
+
+      document.getElementById('kpiTotalApps').textContent = total;
+      document.getElementById('kpiPendingApps').textContent = pending;
+      document.getElementById('kpiOffers').textContent = offers;
+      document.getElementById('kpiMissingDocs').textContent = missingDocs;
+
+      if (apps.length > 0) {
+        const nextApp = apps[0];
+        document.getElementById('kpiDeadlineDate').textContent = nextApp.deadline;
+        document.getElementById('kpiDeadlineUni').textContent = `${nextApp.uni} – ${nextApp.program}`;
+      } else {
+        document.getElementById('kpiDeadlineDate').textContent = 'No Deadlines';
+        document.getElementById('kpiDeadlineUni').textContent = 'Log an application to track';
+      }
+
+      document.getElementById('tabAppsCount').textContent = `(${total})`;
+      document.getElementById('tabAppDocsCount').textContent = `(${currentStudent.checklist.filter(c => c.present).length})`;
+      document.getElementById('tabOtherDocsCount').textContent = `(${currentStudent.otherDocs.length})`;
+      document.getElementById('tabProfileCount').textContent = `(${currentStudent.profileComplete}/${currentStudent.profileTotal})`;
+    }
+
+    function renderApplications() {
+      const countryFilter = document.getElementById('appCountryFilter').value;
+      const filtered = currentStudent.applications.filter(a => countryFilter === 'ALL' || a.country === countryFilter);
+      const tbody = document.getElementById('applicationsTableBody');
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="px-4 py-10 text-center text-slate-400">No applications logged yet for this view. Click <strong>+ Log Forwarded Application</strong> to add one.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(app => `
+        <tr class="hover:bg-slate-50/80 transition">
+          <td class="px-4 py-3.5">
+            <div class="font-bold text-slate-900">${app.uni}</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">${app.program}</div>
+          </td>
+          <td class="px-3 py-3.5 whitespace-nowrap">
+            <span class="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-medium text-[11px]">${COUNTRY_BADGE[app.country] || app.country}</span>
+          </td>
+          <td class="px-3 py-3.5 whitespace-nowrap">
+            <div class="font-semibold text-slate-800">${app.intake}</div>
+            <div class="text-[11px] text-slate-500">${app.portal}</div>
+          </td>
+          <td class="px-3 py-3.5 whitespace-nowrap">
+            <div class="text-[11px] text-slate-500">Sent: <span class="text-slate-700 font-medium">${app.forwardedDate}</span></div>
+            <div class="text-[11px] text-rose-600 font-semibold mt-0.5">Due: ${app.deadline}</div>
+          </td>
+          <td class="px-3 py-3.5 whitespace-nowrap">
+            <select onchange="updateAppStatus('${app.id}', this.value)" class="text-[11px] font-semibold px-2.5 py-1 rounded-full border outline-none cursor-pointer ${STATUS_BADGE[app.status] || STATUS_BADGE['Draft']}">
+              ${STATUS_OPTIONS.map(opt => `<option value="${opt}" ${opt === app.status ? 'selected' : ''} class="bg-white text-slate-900">${opt}</option>`).join('')}
+            </select>
+          </td>
+          <td class="px-4 py-3.5 text-right whitespace-nowrap">
+            <div class="inline-flex items-center gap-1">
+              <button onclick="switchTab('appDocs')" title="View Checklist" class="p-1.5 rounded-lg border border-slate-200 hover:bg-blue-50 hover:text-[#1E3A8A] text-slate-600 transition">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2m-6 9l2 2 4-4"/></svg>
+              </button>
+              <button onclick="copyPortalLink('https://apply.uni-assist.de/${app.id}')" title="Copy Portal Link" class="p-1.5 rounded-lg border border-slate-200 hover:bg-blue-50 hover:text-[#1E3A8A] text-slate-600 transition">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+              </button>
+              <button onclick="switchTab('timeline')" title="Add Note" class="p-1.5 rounded-lg border border-slate-200 hover:bg-amber-50 hover:text-amber-700 text-slate-600 transition">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+              </button>
+            </div>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function updateAppStatus(appId, newStatus) {
+      const app = currentStudent.applications.find(a => a.id === appId);
+      if (!app) return;
+      app.status = newStatus;
+      currentStudent.timeline.unshift({
+        tag: 'Application',
+        text: `${app.uni} (${app.program}) moved to "${newStatus}".`,
+        time: 'Just now'
+      });
+      updateKPIsAndCounts();
+      renderApplications();
+      renderTimeline();
+      showToast(`${app.uni} updated to ${newStatus}`, 'success');
+    }
+
+    function renderMilestones() {
+      const labels = ['Offer Letter', 'Blocked Account', 'Health Insurance', 'Embassy Appt.'];
+      const doneCount = currentStudent.milestones.filter(Boolean).length;
+      document.getElementById('milestonePercent').textContent = `${Math.round((doneCount / 4) * 100)}% Ready`;
+      document.getElementById('milestoneSteps').innerHTML = labels.map((label, i) => {
+        const done = currentStudent.milestones[i];
+        return `
+          <button onclick="toggleMilestone(${i})" class="p-3 rounded-xl border text-left transition ${done ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-white border-slate-200 text-slate-600 hover:border-blue-300'}">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-[10px] font-bold uppercase tracking-wider">Step ${i + 1}</span>
+              <span class="w-4 h-4 rounded-full flex items-center justify-center text-[10px] ${done ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-500'}">${done ? '✓' : ''}</span>
+            </div>
+            <div class="text-xs font-bold">${label}</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function toggleMilestone(idx) {
+      currentStudent.milestones[idx] = !currentStudent.milestones[idx];
+      renderMilestones();
+      showToast('Visa milestone updated', 'info');
+    }
+
+    function renderChecklist() {
+      const items = currentStudent.checklist;
+      const ready = items.filter(i => i.present).length;
+      const pct = Math.round((ready / items.length) * 100);
+      document.getElementById('checklistSummaryText').textContent = `${ready} of ${items.length} Ready (${pct}%)`;
+      document.getElementById('checklistProgressBar').style.width = pct + '%';
+
+      document.getElementById('docChecklistGrid').innerHTML = items.map((item, idx) => `
+        <div class="flex items-center justify-between gap-3 p-3.5 rounded-2xl border ${item.present ? 'bg-white border-slate-200' : 'bg-rose-50/50 border-rose-200'}">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${item.present ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-600'}">
+              ${item.present
+                ? '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>'
+                : '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01"/></svg>'
+              }
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-slate-900">${item.name}</div>
+              <div class="text-[11px] truncate ${item.present ? 'text-emerald-700' : 'text-rose-600 font-medium'}">${item.present ? item.file : 'Missing — Action Needed'}</div>
+            </div>
+          </div>
+          <button onclick="quickUploadChecklistDoc(${idx})" class="shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-semibold transition ${item.present ? 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100' : 'bg-[#1E3A8A] text-white hover:bg-[#1D4ED8]'}">
+            ${item.present ? 'Replace' : 'Upload'}
+          </button>
+        </div>
+      `).join('');
+    }
+
+    function quickUploadChecklistDoc(idx) {
+      const item = currentStudent.checklist[idx];
+      item.present = true;
+      item.file = `${item.name.replace(/[^a-zA-Z0-9]/g, '_')}_${currentStudent.initials}.pdf`;
+      currentStudent.timeline.unshift({
+        tag: 'Document',
+        text: `Uploaded ${item.name} (${item.file}) via checklist.`,
+        time: 'Just now'
+      });
+      updateKPIsAndCounts();
+      renderChecklist();
+      renderStudentList();
+      renderTimeline();
+      showToast(`${item.name} marked as Present`, 'success');
+    }
+
+    function renderOtherDocs() {
+      const q = (document.getElementById('otherDocFilter')?.value || '').toLowerCase();
+      const filtered = currentStudent.otherDocs.filter(d => !q || d.name.toLowerCase().includes(q));
+      document.getElementById('savedFilesCount').textContent = `(${currentStudent.otherDocs.length})`;
+
+      const container = document.getElementById('otherDocsList');
+      if (!filtered.length) {
+        container.innerHTML = `<div class="p-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-2xl">No supporting files uploaded yet.</div>`;
+        return;
+      }
+
+      container.innerHTML = filtered.map(doc => `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl border border-slate-200 bg-white hover:border-blue-200 transition">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-xl bg-blue-50 text-[#1E3A8A] flex items-center justify-center shrink-0">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            </div>
+            <div class="min-w-0">
+              <p class="text-xs font-bold text-slate-900 truncate">${doc.name}</p>
+              <p class="text-[11px] text-slate-500 mt-0.5"><span class="text-[#1D4ED8] font-medium">${doc.category}</span> · Added by ${doc.addedBy} · ${doc.date}</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button onclick="openPreview('${doc.name}', '${doc.category} · Added by ${doc.addedBy} · ${doc.date}')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition">
+              👁 Preview
+            </button>
+            <button onclick="showToast('Downloading ${doc.name}...', 'success')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition">
+              ↓ Download
+            </button>
+            <button onclick="deleteOtherDoc('${doc.id}')" class="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Delete">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+            </button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function handleFileDrop(e) {
+      e.preventDefault();
+      document.getElementById('dropZone').classList.remove('drop-zone-active');
+      const file = e.dataTransfer.files[0];
+      if (file) addOtherDocFile(file.name);
+    }
+
+    function handleFileSelect(e) {
+      const file = e.target.files[0];
+      if (file) addOtherDocFile(file.name);
+      e.target.value = '';
+    }
+
+    function addOtherDocFile(name) {
+      currentStudent.otherDocs.unshift({
+        id: 'd-' + Date.now(),
+        name,
+        category: 'Other Supporting File',
+        addedBy: 'Counselor',
+        date: '12/23/2026'
+      });
+      currentStudent.timeline.unshift({
+        tag: 'Document',
+        text: `Uploaded ${name} to Other Important Docs.`,
+        time: 'Just now'
+      });
+      updateKPIsAndCounts();
+      renderOtherDocs();
+      renderStudentList();
+      renderTimeline();
+      showToast(`${name} added to Student Vault`, 'success');
+    }
+
+    function deleteOtherDoc(id) {
+      currentStudent.otherDocs = currentStudent.otherDocs.filter(d => d.id !== id);
+      updateKPIsAndCounts();
+      renderOtherDocs();
+      renderStudentList();
+      showToast('File removed from vault', 'info');
+    }
+
+    function renderAIProfile() {
+      const pct = Math.round((currentStudent.profileComplete / currentStudent.profileTotal) * 100);
+      document.getElementById('aiProfileScore').textContent = `${currentStudent.profileComplete} / ${currentStudent.profileTotal} (${pct}%)`;
+      document.getElementById('aiProfileBar').style.width = pct + '%';
+
+      const fields = [
+        { label: 'Full Name (as per Passport)', value: currentStudent.name, missing: false },
+        { label: 'Email Address', value: currentStudent.email, missing: false },
+        { label: 'Student ID', value: currentStudent.id, missing: false },
+        { label: 'Nationality', value: 'Pakistani', missing: false },
+        { label: 'Target Degree Level', value: 'Master (MSc)', missing: false },
+        { label: 'CGPA / Percentage', value: '3.62 / 4.00', missing: false },
+        { label: 'Passport Number', value: currentStudent.status === 'Verified' ? 'AB9842105' : '', missing: currentStudent.status !== 'Verified' },
+        { label: 'IELTS Overall Band', value: currentStudent.checklist.find(c => c.name.includes('IELTS'))?.present ? '7.0' : '', missing: !currentStudent.checklist.find(c => c.name.includes('IELTS'))?.present },
+        { label: 'APS Certificate Number', value: currentStudent.checklist.find(c => c.name.includes('APS'))?.present ? 'APS-PK-2026-908' : '', missing: !currentStudent.checklist.find(c => c.name.includes('APS'))?.present }
+      ];
+
+      document.getElementById('aiProfileFields').innerHTML = fields.map(f => `
+        <div class="p-3 rounded-xl border ${f.missing ? 'border-amber-300 bg-amber-50/50' : 'border-slate-200 bg-white'}">
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-[11px] font-semibold text-slate-600">${f.label}</label>
+            ${f.missing ? '<span class="text-[10px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">Missing</span>' : ''}
+          </div>
+          <input type="text" value="${f.value}" placeholder="Enter value..." class="w-full text-xs font-medium text-slate-900 bg-transparent outline-none border-b border-transparent focus:border-[#1D4ED8] py-0.5" />
+        </div>
+      `).join('');
+    }
+
+    function saveAIProfile() {
+      showToast('AI Profile details saved & synced with Extension', 'success');
+    }
+
+    function renderTimeline() {
+      document.getElementById('followUpText').textContent = currentStudent.followUp;
+      const list = document.getElementById('timelineList');
+      list.innerHTML = currentStudent.timeline.map(item => `
+        <div class="relative pl-5 pb-1">
+          <span class="w-2.5 h-2.5 rounded-full bg-[#1E3A8A] border-2 border-white shadow absolute -left-[6px] top-1"></span>
+          <div class="bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-blue-100 text-[#1E3A8A]">${item.tag}</span>
+              <span class="text-[11px] text-slate-400">${item.time}</span>
+            </div>
+            <p class="text-xs text-slate-800">${item.text}</p>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function addCounselorNote() {
+      const textEl = document.getElementById('newNoteText');
+      const tag = document.getElementById('newNoteTag').value;
+      const text = textEl.value.trim();
+      if (!text) return showToast('Please enter a note first', 'info');
+      currentStudent.timeline.unshift({ tag, text, time: 'Just now' });
+      textEl.value = '';
+      renderTimeline();
+      showToast('Counselor note added to timeline', 'success');
+    }
+
+    function switchTab(tabId) {
+      activeTab = tabId;
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+      document.getElementById('panel-' + tabId).classList.remove('hidden');
+
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        if (b.dataset.tab === tabId) {
+          b.classList.add('tab-active');
+          b.classList.remove('text-slate-600');
+        } else {
+          b.classList.remove('tab-active');
+          b.classList.add('text-slate-600');
+        }
+      });
+    }
+
+    function openAddAppModal() {
+      document.getElementById('modalStudentName').textContent = currentStudent.name;
+      document.getElementById('addAppModal').classList.remove('hidden');
+    }
+
+    function submitNewApplication(e) {
+      e.preventDefault();
+      const newApp = {
+        id: 'app-' + Date.now(),
+        uni: document.getElementById('newAppUni').value.trim(),
+        program: document.getElementById('newAppProgram').value.trim(),
+        country: document.getElementById('newAppCountry').value,
+        intake: document.getElementById('newAppIntake').value,
+        portal: document.getElementById('newAppPortal').value,
+        forwardedDate: '12/23/2026',
+        deadline: document.getElementById('newAppDeadline').value.trim(),
+        status: document.getElementById('newAppStatus').value
+      };
+      currentStudent.applications.unshift(newApp);
+      currentStudent.timeline.unshift({
+        tag: 'Application',
+        text: `Logged new application: ${newApp.uni} (${newApp.program}) via ${newApp.portal}.`,
+        time: 'Just now'
+      });
+      e.target.reset();
+      closeModal('addAppModal');
+      updateKPIsAndCounts();
+      renderStudentList();
+      renderApplications();
+      renderTimeline();
+      switchTab('overview');
+      showToast(`Application to ${newApp.uni} logged!`, 'success');
+    }
+
+    function openPreview(name, meta) {
+      document.getElementById('previewFileName').textContent = name;
+      document.getElementById('previewFileMeta').textContent = meta;
+      document.getElementById('previewModal').classList.remove('hidden');
+    }
+
+    function openSyncModal() {
+      document.getElementById('syncModal').classList.remove('hidden');
+    }
+
+    function openNewStudentModal() {
+      showToast('New Student onboarding modal triggered', 'info');
+    }
+
+    function closeModal(id) {
+      document.getElementById(id).classList.add('hidden');
+    }
+
+    function copySyncToken() {
+      const input = document.getElementById('syncTokenInput');
+      input.select();
+      document.execCommand('copy');
+      showToast('Sync token copied to clipboard!', 'success');
+    }
+
+    function copyPortalLink(url) {
+      const temp = document.createElement('input');
+      temp.value = url;
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand('copy');
+      document.body.removeChild(temp);
+      showToast('Portal link copied to clipboard', 'success');
+    }
+
+    function triggerAutoReadCV() {
+      showToast(`Auto-Reading CV for ${currentStudent.name}... Extracting fields!`, 'info');
+    }
+
+    function triggerGeminiOCR() {
+      showToast(`Gemini AI OCR scanning vault documents for ${currentStudent.name}...`, 'success');
+    }
+
+    function sendWhatsAppReminder() {
+      const missing = currentStudent.checklist.filter(c => !c.present).map(c => c.name).join(', ') || 'all pending documents';
+      showToast(`WhatsApp message prepared: "Hi ${currentStudent.name}, please upload: ${missing}."`, 'success');
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const colors = {
+        success: 'bg-emerald-700 text-white border-emerald-600',
+        info: 'bg-[#1E3A8A] text-white border-blue-700'
+      };
+      const el = document.createElement('div');
+      el.className = `toast-enter pointer-events-auto px-4 py-3 rounded-xl shadow-lg border text-xs font-medium flex items-center justify-between gap-2 ${colors[type] || colors.info}`;
+      el.innerHTML = `<span>${message}</span><button onclick="this.parentElement.remove()" class="opacity-75 hover:opacity-100 text-sm">&times;</button>`;
+      container.appendChild(el);
+      setTimeout(() => el.remove(), 3500);
+    }
+
+    window.addEventListener('DOMContentLoaded', init);
+  </script>
+</body>
+</html>

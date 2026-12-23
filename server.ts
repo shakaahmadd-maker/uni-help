@@ -8,11 +8,25 @@ import { z } from "zod";
 import {
   VaultProfileRecord,
   VaultDocRecord,
+  VaultDocType,
+  ApplicationLogEntry,
+  CaseTimelineEntry,
+  FollowUpReminder,
+  VisaMilestones,
   ExtensionTokenRecord,
   ExtensionReleaseRecord,
   MAX_EXTENSION_ZIP_BYTES,
   normalizeDocType,
   normalizeExtractedJson,
+  normalizeApplicationStatus,
+  normalizeApplicationLogEntry,
+  normalizeTimelineTag,
+  normalizeTimelineEntry,
+  normalizeVisaMilestones,
+  normalizeFollowUp,
+  sanitizeFileName,
+  computeCoreReadiness,
+  getVaultFileSizeBytes,
   decodeBase64Payload,
   saveVaultFileBuffer,
   readVaultFileBuffer,
@@ -32,6 +46,7 @@ import {
   extractStudentProfileWithGemini,
   mapFormWithGemini,
   draftSopWithGemini,
+  answerPortalQuestionWithGemini,
 } from "./backend/src/lib/geminiVault.js";
 import { quickReadStudentDocuments } from "./backend/src/lib/lightweightCvReader.js";
 
@@ -234,6 +249,11 @@ function requireExtensionBearer(req: Request, res: Response, next: NextFunction)
   }
   match.lastUsedAt = new Date().toISOString();
   writeFallbackVaultDb(db);
+  (req as any).extensionToken = {
+    id: match.id,
+    label: match.label,
+    counselorName: match.counselorName,
+  };
   next();
 }
 
@@ -259,12 +279,51 @@ app.use((req, res, next) => {
 // ==========================================
 // LOCAL VAULT HELPER FUNCTIONS
 // ==========================================
+function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
+  const docs = (profile.documents || []).map((d) => ({
+    ...d,
+    fileSizeBytes:
+      typeof d.fileSizeBytes === "number" && d.fileSizeBytes > 0
+        ? d.fileSizeBytes
+        : getVaultFileSizeBytes(d.fileUrl),
+  }));
+  const naDocTypes = Array.isArray(profile.naDocTypes)
+    ? profile.naDocTypes.map((d) => normalizeDocType(d))
+    : [];
+  const applicationLogs = Array.isArray(profile.applicationLogs)
+    ? profile.applicationLogs.map((l) => normalizeApplicationLogEntry(l))
+    : [];
+  const visaMilestones = normalizeVisaMilestones(profile.visaMilestones);
+  const timeline = Array.isArray(profile.timeline)
+    ? profile.timeline
+        .map((t) => normalizeTimelineEntry(t))
+        .filter((t): t is CaseTimelineEntry => Boolean(t))
+    : [];
+  const followUp = normalizeFollowUp(profile.followUp);
+
+  return {
+    ...profile,
+    documents: docs,
+    naDocTypes,
+    applicationLogs,
+    visaMilestones,
+    timeline,
+    followUp,
+    readiness: computeCoreReadiness(docs, naDocTypes),
+  };
+}
+
 function upsertLocalProfile(params: {
   studentId: string;
   fullName: string;
   email?: string | null;
   phone?: string | null;
   extractedJson?: any;
+  naDocTypes?: VaultDocType[];
+  applicationLogs?: ApplicationLogEntry[];
+  visaMilestones?: VisaMilestones;
+  timeline?: CaseTimelineEntry[];
+  followUp?: FollowUpReminder | null;
   status?: "draft" | "verified";
 }): VaultProfileRecord {
   const db = readFallbackVaultDb();
@@ -287,12 +346,34 @@ function upsertLocalProfile(params: {
           phone: params.phone ?? cur.phone,
         }
       ),
+      naDocTypes:
+        params.naDocTypes !== undefined
+          ? params.naDocTypes.map((d) => normalizeDocType(d))
+          : cur.naDocTypes || [],
+      applicationLogs:
+        params.applicationLogs !== undefined
+          ? params.applicationLogs.map((l) => normalizeApplicationLogEntry(l))
+          : (cur.applicationLogs || []).map((l) => normalizeApplicationLogEntry(l)),
+      visaMilestones:
+        params.visaMilestones !== undefined
+          ? normalizeVisaMilestones(params.visaMilestones)
+          : normalizeVisaMilestones(cur.visaMilestones),
+      timeline:
+        params.timeline !== undefined
+          ? params.timeline
+              .map((t) => normalizeTimelineEntry(t))
+              .filter((t): t is CaseTimelineEntry => Boolean(t))
+          : cur.timeline || [],
+      followUp:
+        params.followUp !== undefined
+          ? normalizeFollowUp(params.followUp)
+          : normalizeFollowUp(cur.followUp),
       status: params.status || cur.status,
       updatedAt: now,
     };
     db.profiles[idx] = updated;
     writeFallbackVaultDb(db);
-    return updated;
+    return enrichLocalProfile(updated);
   }
 
   const created: VaultProfileRecord = {
@@ -306,13 +387,20 @@ function upsertLocalProfile(params: {
       email: params.email,
       phone: params.phone,
     }),
+    naDocTypes: (params.naDocTypes || []).map((d) => normalizeDocType(d)),
+    applicationLogs: (params.applicationLogs || []).map((l) => normalizeApplicationLogEntry(l)),
+    visaMilestones: normalizeVisaMilestones(params.visaMilestones),
+    timeline: (params.timeline || [])
+      .map((t) => normalizeTimelineEntry(t))
+      .filter((t): t is CaseTimelineEntry => Boolean(t)),
+    followUp: normalizeFollowUp(params.followUp),
     status: params.status === "verified" ? "verified" : "draft",
     updatedAt: now,
     documents: [],
   };
   db.profiles.unshift(created);
   writeFallbackVaultDb(db);
-  return created;
+  return enrichLocalProfile(created);
 }
 
 function getPublicBaseUrl(req: Request): string {
@@ -746,16 +834,22 @@ app.get("/api/admin/vault", requireAdminSession, (_req: Request, res: Response) 
   const db = readFallbackVaultDb();
   const sorted = [...db.profiles]
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-    .map((p) => ({
-      id: p.id,
-      studentId: p.studentId,
-      fullName: p.fullName,
-      email: p.email,
-      phone: p.phone,
-      status: p.status,
-      docCount: p.documents.length,
-      updatedAt: p.updatedAt,
-    }));
+    .map((raw) => {
+      const p = enrichLocalProfile(raw);
+      return {
+        id: p.id,
+        studentId: p.studentId,
+        fullName: p.fullName,
+        email: p.email,
+        phone: p.phone,
+        status: p.status,
+        docCount: p.documents.length,
+        readiness: p.readiness,
+        naDocTypes: p.naDocTypes || [],
+        applicationCount: (p.applicationLogs || []).length,
+        updatedAt: p.updatedAt,
+      };
+    });
   res.json({ success: true, data: sorted });
 });
 
@@ -828,20 +922,47 @@ app.get("/api/admin/vault/:id", requireAdminSession, (req: Request, res: Respons
       phone: String(req.query.phone || "").trim() || null,
     });
   }
-  res.json({ success: true, data: profile });
+  res.json({ success: true, data: enrichLocalProfile(profile) });
 });
 
 app.put("/api/admin/vault/:id", requireAdminSession, (req: Request, res: Response) => {
   const id = decodeURIComponent(String(req.params.id || "")).trim();
   const body = req.body || {};
+  const existing = readFallbackVaultDb().profiles.find((p) => p.id === id || p.studentId === id);
   const extracted = body.extractedJson ? normalizeExtractedJson(body.extractedJson) : undefined;
+  const nextStatus =
+    body.status === "verified" ? "verified" : body.status === "draft" ? "draft" : undefined;
+
+  let nextTimeline: CaseTimelineEntry[] | undefined = Array.isArray(body.timeline)
+    ? body.timeline
+    : undefined;
+  if (existing && nextStatus && nextStatus !== existing.status && nextTimeline === undefined) {
+    const statusNote: CaseTimelineEntry = {
+      id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      tag: "General",
+      text: `Student vault profile marked as ${nextStatus === "verified" ? "Verified" : "Draft"}.`,
+      createdAt: new Date().toISOString(),
+      author: (req as any).adminSession?.email || "Counselor",
+    };
+    nextTimeline = [statusNote, ...(existing.timeline || [])].slice(0, 200);
+  }
+
   const updated = upsertLocalProfile({
-    studentId: id,
-    fullName: body.fullName || extracted?.fullName || `Student ${id}`,
+    studentId: existing?.studentId || id,
+    fullName: body.fullName || extracted?.fullName || existing?.fullName || `Student ${id}`,
     email: body.email !== undefined ? body.email : extracted?.email,
     phone: body.phone !== undefined ? body.phone : extracted?.phone,
     extractedJson: extracted,
-    status: body.status === "verified" ? "verified" : "draft",
+    naDocTypes: Array.isArray(body.naDocTypes)
+      ? body.naDocTypes.map((d: any) => normalizeDocType(String(d)))
+      : undefined,
+    applicationLogs: Array.isArray(body.applicationLogs) ? body.applicationLogs : undefined,
+    visaMilestones: Array.isArray(body.visaMilestones)
+      ? normalizeVisaMilestones(body.visaMilestones)
+      : undefined,
+    timeline: nextTimeline,
+    followUp: body.followUp !== undefined ? normalizeFollowUp(body.followUp) : undefined,
+    status: nextStatus,
   });
   res.json({ success: true, data: updated });
 });
@@ -894,9 +1015,25 @@ app.post("/api/admin/vault/:id/documents", requireAdminSession, (req: Request, r
       uploaded.push(doc);
     }
 
+    if (uploaded.length > 0) {
+      const names = uploaded.map((d) => d.fileName).slice(0, 3).join(", ");
+      const more = uploaded.length > 3 ? ` (+${uploaded.length - 3} more)` : "";
+      const tlItem: CaseTimelineEntry = {
+        id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+        tag: "Document",
+        text: `Uploaded ${uploaded.length} document${uploaded.length > 1 ? "s" : ""}: ${names}${more}.`,
+        createdAt: now,
+        author: (req as any).adminSession?.email || "Counselor",
+      };
+      target.timeline = [tlItem, ...(target.timeline || [])].slice(0, 200);
+    }
+
     target.updatedAt = now;
     writeFallbackVaultDb(db);
-    return res.status(201).json({ success: true, data: { uploaded, profile: target } });
+    return res.status(201).json({
+      success: true,
+      data: { uploaded, profile: enrichLocalProfile(target) },
+    });
   } catch (err: any) {
     return res.status(400).json({
       success: false,
@@ -904,6 +1041,213 @@ app.post("/api/admin/vault/:id/documents", requireAdminSession, (req: Request, r
     });
   }
 });
+
+app.patch(
+  "/api/admin/vault/:id/documents/:docId",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const docId = String(req.params.docId || "").trim();
+    const nextDocType = req.body?.docType ? normalizeDocType(String(req.body.docType)) : undefined;
+    const nextFileName =
+      typeof req.body?.fileName === "string" && req.body.fileName.trim()
+        ? sanitizeFileName(req.body.fileName)
+        : undefined;
+    if (!nextDocType && !nextFileName) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Provide docType or fileName to update." },
+      });
+    }
+    const db = readFallbackVaultDb();
+    let updatedDoc: VaultDocRecord | null = null;
+    for (const p of db.profiles) {
+      const doc = p.documents.find((d) => d.id === docId);
+      if (doc) {
+        if (nextDocType) doc.docType = nextDocType;
+        if (nextFileName) doc.fileName = nextFileName;
+        p.updatedAt = new Date().toISOString();
+        updatedDoc = doc;
+        break;
+      }
+    }
+    if (!updatedDoc) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Document not found" },
+      });
+    }
+    writeFallbackVaultDb(db);
+    const refreshed = db.profiles.find((p) => p.id === id || p.studentId === id);
+    return res.json({
+      success: true,
+      data: {
+        document: updatedDoc,
+        profile: refreshed ? enrichLocalProfile(refreshed) : null,
+      },
+    });
+  }
+);
+
+app.post(
+  "/api/admin/vault/:id/applications",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const university = String(req.body?.university || "").trim();
+    if (!university) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Provide a target university name." },
+      });
+    }
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const now = new Date().toISOString();
+    const counselor =
+      String(req.body?.counselorName || "").trim() ||
+      (req as any).adminSession?.email ||
+      "Counselor";
+    const logItem = normalizeApplicationLogEntry({
+      ...req.body,
+      id: `app_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      university,
+      appliedAt: now,
+      forwardedDate: req.body?.forwardedDate || now.slice(0, 10),
+      counselorName: counselor,
+      status: normalizeApplicationStatus(req.body?.status || "Forwarded"),
+    });
+    const tlItem: CaseTimelineEntry = {
+      id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      tag: "Application",
+      text: `Logged application: ${logItem.university}${logItem.program ? ` — ${logItem.program}` : ""} (${logItem.status}).`,
+      createdAt: now,
+      author: counselor,
+    };
+    target.applicationLogs = [logItem, ...(target.applicationLogs || [])].slice(0, 200);
+    target.timeline = [tlItem, ...(target.timeline || [])].slice(0, 200);
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    return res.status(201).json({ success: true, data: enrichLocalProfile(target) });
+  }
+);
+
+app.patch(
+  "/api/admin/vault/:id/applications/:logId",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const logId = String(req.params.logId || "").trim();
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const logs = (target.applicationLogs || []).map((l) => normalizeApplicationLogEntry(l));
+    const idx = logs.findIndex((l) => l.id === logId);
+    if (idx === -1) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Application entry not found" },
+      });
+    }
+    const current = logs[idx];
+    const nextStatus =
+      req.body?.status !== undefined
+        ? normalizeApplicationStatus(req.body.status)
+        : current.status;
+    const updated = normalizeApplicationLogEntry({
+      ...current,
+      ...(req.body || {}),
+      id: current.id,
+      appliedAt: current.appliedAt,
+      status: nextStatus,
+    });
+    logs[idx] = updated;
+    target.applicationLogs = logs;
+
+    const now = new Date().toISOString();
+    if (req.body?.status !== undefined && nextStatus !== current.status) {
+      const tlItem: CaseTimelineEntry = {
+        id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+        tag: "Application",
+        text: `Status updated for ${updated.university}${updated.program ? ` (${updated.program})` : ""} → ${nextStatus}.`,
+        createdAt: now,
+        author: (req as any).adminSession?.email || "Counselor",
+      };
+      target.timeline = [tlItem, ...(target.timeline || [])].slice(0, 200);
+    }
+
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    return res.json({ success: true, data: enrichLocalProfile(target) });
+  }
+);
+
+app.delete(
+  "/api/admin/vault/:id/applications/:logId",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const logId = String(req.params.logId || "").trim();
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    target.applicationLogs = (target.applicationLogs || []).filter((l) => l.id !== logId);
+    target.updatedAt = new Date().toISOString();
+    writeFallbackVaultDb(db);
+    return res.json({ success: true, data: enrichLocalProfile(target) });
+  }
+);
+
+app.post(
+  "/api/admin/vault/:id/timeline",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const text = String(req.body?.text || "").trim().slice(0, 1000);
+    if (!text) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Please write a note before adding." },
+      });
+    }
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const now = new Date().toISOString();
+    const tlItem: CaseTimelineEntry = {
+      id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      tag: normalizeTimelineTag(req.body?.tag),
+      text,
+      createdAt: now,
+      author: (req as any).adminSession?.email || "Counselor",
+    };
+    target.timeline = [tlItem, ...(target.timeline || [])].slice(0, 200);
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    return res.status(201).json({ success: true, data: enrichLocalProfile(target) });
+  }
+);
 
 app.delete(
   "/api/admin/vault/:id/documents/:docId",
@@ -1538,15 +1882,20 @@ extRouter.get("/students", requireExtensionBearer, (_req: Request, res: Response
     )[0];
   const students = [...db.profiles]
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-    .map((p) => ({
-      id: p.id,
-      studentId: p.studentId,
-      fullName: p.fullName,
-      email: p.email,
-      status: p.status,
-      docCount: p.documents.length,
-      updatedAt: p.updatedAt,
-    }));
+    .map((raw) => {
+      const p = enrichLocalProfile(raw);
+      return {
+        id: p.id,
+        studentId: p.studentId,
+        fullName: p.fullName,
+        email: p.email,
+        passportNumber: p.extractedJson?.passportNumber || "",
+        status: p.status,
+        docCount: p.documents.length,
+        readiness: p.readiness,
+        updatedAt: p.updatedAt,
+      };
+    });
   res.json({
     success: true,
     latestExtensionVersion: latestRelease?.version ?? null,
@@ -1557,13 +1906,14 @@ extRouter.get("/students", requireExtensionBearer, (_req: Request, res: Response
 extRouter.get("/students/:id", requireExtensionBearer, (req: Request, res: Response) => {
   const id = decodeURIComponent(String(req.params.id || "")).trim();
   const db = readFallbackVaultDb();
-  const profile = db.profiles.find((p) => p.id === id || p.studentId === id);
-  if (!profile) {
+  const raw = db.profiles.find((p) => p.id === id || p.studentId === id);
+  if (!raw) {
     return res.status(404).json({
       success: false,
       error: { code: "NOT_FOUND", message: "Student vault profile not found" },
     });
   }
+  const profile = enrichLocalProfile(raw);
   const baseUrl = getPublicBaseUrl(req);
   res.json({
     success: true,
@@ -1574,12 +1924,17 @@ extRouter.get("/students/:id", requireExtensionBearer, (req: Request, res: Respo
     phone: profile.phone,
     status: profile.status,
     updatedAt: profile.updatedAt,
+    readiness: profile.readiness,
+    naDocTypes: profile.naDocTypes || [],
+    applicationLogs: profile.applicationLogs || [],
     extractedJson: profile.extractedJson,
     documents: profile.documents.map((doc) => ({
       id: doc.id,
       docType: doc.docType,
       fileName: doc.fileName,
       mimeType: doc.mimeType,
+      fileSizeBytes: doc.fileSizeBytes || 0,
+      uploadedAt: doc.uploadedAt,
       downloadUrl: `${baseUrl}/api/extension/documents/${doc.id}/download`,
     })),
   });
@@ -1640,16 +1995,18 @@ extRouter.post("/map-form", requireExtensionBearer, async (req: Request, res: Re
         error: { code: "NOT_FOUND", message: "Student vault profile not found" },
       });
     }
+    const enriched = enrichLocalProfile(profile);
     const result = await mapFormWithGemini({
       pageUrl: String(pageUrl),
       pageTitle: typeof pageTitle === "string" ? pageTitle.slice(0, 500) : undefined,
       programHeading: typeof programHeading === "string" ? programHeading.slice(0, 500) : undefined,
-      extractedJson: profile.extractedJson,
-      documents: profile.documents.map((d) => ({
+      extractedJson: enriched.extractedJson,
+      documents: enriched.documents.map((d) => ({
         id: d.id,
         docType: d.docType,
         fileName: d.fileName,
         mimeType: d.mimeType,
+        fileSizeBytes: d.fileSizeBytes || 0,
       })),
       fields: Array.isArray(fields) ? fields : [],
       fileInputs: Array.isArray(fileInputs) ? fileInputs : [],
@@ -1663,6 +2020,170 @@ extRouter.post("/map-form", requireExtensionBearer, async (req: Request, res: Re
     });
   }
 });
+
+extRouter.post("/answer-question", requireExtensionBearer, async (req: Request, res: Response) => {
+  try {
+    const {
+      studentId,
+      questionLabel,
+      surroundingText,
+      pageUrl,
+      pageTitle,
+      programHeading,
+      maxLength,
+      currentDraft,
+      mode,
+      customInstruction,
+    } = req.body || {};
+    if (!studentId || !questionLabel) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "studentId and questionLabel are required" },
+      });
+    }
+    const db = readFallbackVaultDb();
+    const profile = db.profiles.find((p) => p.id === studentId || p.studentId === studentId);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const result = await answerPortalQuestionWithGemini({
+      extractedJson: profile.extractedJson,
+      fullName: profile.fullName,
+      questionLabel: String(questionLabel).slice(0, 600),
+      surroundingText: typeof surroundingText === "string" ? surroundingText.slice(0, 1000) : undefined,
+      pageUrl: typeof pageUrl === "string" ? pageUrl.slice(0, 2048) : undefined,
+      pageTitle: typeof pageTitle === "string" ? pageTitle.slice(0, 500) : undefined,
+      programHeading: typeof programHeading === "string" ? programHeading.slice(0, 500) : undefined,
+      maxLength: typeof maxLength === "number" && maxLength > 0 ? maxLength : undefined,
+      currentDraft: typeof currentDraft === "string" ? currentDraft.slice(0, 12000) : undefined,
+      mode: ["default", "shorten", "formal", "research", "regenerate"].includes(mode)
+        ? mode
+        : "default",
+      customInstruction:
+        typeof customInstruction === "string" ? customInstruction.slice(0, 600) : undefined,
+    });
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    const status = err?.status && err.status >= 400 && err.status < 600 ? err.status : 500;
+    return res.status(status).json({
+      success: false,
+      error: { code: "ANSWER_FAILED", message: err?.message || "Failed to generate answer" },
+    });
+  }
+});
+
+extRouter.post("/students/:id/documents", requireExtensionBearer, (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const { docType = "OTHER", fileName, mimeType, base64Data } = req.body || {};
+    if (!fileName || !base64Data) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "fileName and base64Data are required" },
+      });
+    }
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const { buffer, detectedMime } = decodeBase64Payload(String(base64Data));
+    const resolvedMime = String(mimeType || detectedMime || "application/pdf").toLowerCase();
+    const { fileUrl, safeFileName } = saveVaultFileBuffer({
+      fileName: String(fileName),
+      mimeType: resolvedMime,
+      buffer,
+    });
+    const now = new Date().toISOString();
+    const doc: VaultDocRecord = {
+      id: `vd_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
+      profileId: target.id,
+      docType: normalizeDocType(String(docType)),
+      fileName: safeFileName,
+      mimeType: resolvedMime,
+      fileUrl,
+      fileSizeBytes: buffer.length,
+      uploadedBy: "counselor",
+      uploadedAt: now,
+    };
+    target.documents.unshift(doc);
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    const baseUrl = getPublicBaseUrl(req);
+    return res.status(201).json({
+      success: true,
+      document: {
+        id: doc.id,
+        docType: doc.docType,
+        fileName: doc.fileName,
+        mimeType: doc.mimeType,
+        fileSizeBytes: buffer.length,
+        uploadedAt: doc.uploadedAt,
+        downloadUrl: `${baseUrl}/api/extension/documents/${doc.id}/download`,
+      },
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      error: { code: "UPLOAD_FAILED", message: err?.message || "Failed to save document" },
+    });
+  }
+});
+
+extRouter.post(
+  "/students/:id/applications",
+  requireExtensionBearer,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const university = String(req.body?.university || "").trim();
+    if (!university) {
+      return res.status(400).json({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "university is required" },
+      });
+    }
+    const db = readFallbackVaultDb();
+    const target = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!target) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+    const now = new Date().toISOString();
+    const counselor = (req as any).extensionToken?.counselorName || "Counselor";
+    const logItem = normalizeApplicationLogEntry({
+      ...req.body,
+      id: `app_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      university,
+      appliedAt: now,
+      forwardedDate: req.body?.forwardedDate || now.slice(0, 10),
+      counselorName: counselor,
+      status: normalizeApplicationStatus(req.body?.status || "Forwarded"),
+    });
+    const tlItem: CaseTimelineEntry = {
+      id: `tl_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      tag: "Application",
+      text: `Extension logged application: ${logItem.university}${logItem.program ? ` — ${logItem.program}` : ""} (${logItem.status}).`,
+      createdAt: now,
+      author: counselor,
+    };
+    target.applicationLogs = [logItem, ...(target.applicationLogs || [])].slice(0, 200);
+    target.timeline = [tlItem, ...(target.timeline || [])].slice(0, 200);
+    target.updatedAt = now;
+    writeFallbackVaultDb(db);
+    return res.status(201).json({
+      success: true,
+      applicationLogs: target.applicationLogs,
+    });
+  }
+);
 
 extRouter.post("/draft-sop", requireExtensionBearer, async (req: Request, res: Response) => {
   try {
