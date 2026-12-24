@@ -271,21 +271,30 @@ export function downloadStudentDossierPdf(profile: StudentVaultProfileDetail): v
   addSection(
     `3. Core Application Document Readiness (${readiness ? `${readiness.readyCount}/${readiness.applicableCount}` : `${profile.documents.length} files`})`
   );
-  for (const slot of CORE_APPLICATION_DOC_TYPES) {
-    const meta = VAULT_DOC_TYPE_META[slot];
-    const files = docMap.get(slot) || [];
+  const allChecklistSlots: Array<{ id: string; label: string }> = [
+    ...CORE_APPLICATION_DOC_TYPES.map((slot) => ({
+      id: slot as string,
+      label: VAULT_DOC_TYPE_META[slot].label,
+    })),
+    ...(profile.customDocSlots || []).map((cs) => ({
+      id: cs.id.toUpperCase(),
+      label: cs.label,
+    })),
+  ];
+  for (const slot of allChecklistSlots) {
+    const files = docMap.get(slot.id) || [];
     const statusText = files.length > 0
       ? `[UPLOADED] ${files.join(", ")}`
-      : naSet.has(slot)
+      : naSet.has(slot.id)
       ? "[NOT APPLICABLE]"
       : "[MISSING]";
     lines.push({
-      text: `- ${meta.label}: ${statusText}`,
+      text: `- ${slot.label}: ${statusText}`,
       size: 9.2,
       color:
         files.length > 0
           ? [0.02, 0.45, 0.25]
-          : naSet.has(slot)
+          : naSet.has(slot.id)
           ? [0.42, 0.46, 0.54]
           : [0.75, 0.12, 0.22],
       indent: 6,

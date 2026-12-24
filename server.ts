@@ -8,7 +8,7 @@ import { z } from "zod";
 import {
   VaultProfileRecord,
   VaultDocRecord,
-  VaultDocType,
+  CustomDocSlot,
   ApplicationLogEntry,
   CaseTimelineEntry,
   FollowUpReminder,
@@ -17,6 +17,7 @@ import {
   ExtensionReleaseRecord,
   MAX_EXTENSION_ZIP_BYTES,
   normalizeDocType,
+  normalizeCustomDocSlots,
   normalizeExtractedJson,
   normalizeApplicationStatus,
   normalizeApplicationLogEntry,
@@ -300,6 +301,7 @@ function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
   const naDocTypes = Array.isArray(profile.naDocTypes)
     ? profile.naDocTypes.map((d) => normalizeDocType(d))
     : [];
+  const customDocSlots = normalizeCustomDocSlots(profile.customDocSlots);
   const applicationLogs = Array.isArray(profile.applicationLogs)
     ? profile.applicationLogs.map((l) => normalizeApplicationLogEntry(l))
     : [];
@@ -315,11 +317,12 @@ function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
     ...profile,
     documents: docs,
     naDocTypes,
+    customDocSlots,
     applicationLogs,
     visaMilestones,
     timeline,
     followUp,
-    readiness: computeCoreReadiness(docs, naDocTypes),
+    readiness: computeCoreReadiness(docs, naDocTypes, customDocSlots),
     portalAccess: {
       hasPin: Boolean(profile.portalPinHash),
       pinUpdatedAt: profile.portalPinUpdatedAt || null,
@@ -334,7 +337,8 @@ function upsertLocalProfile(params: {
   email?: string | null;
   phone?: string | null;
   extractedJson?: any;
-  naDocTypes?: VaultDocType[];
+  naDocTypes?: string[];
+  customDocSlots?: CustomDocSlot[];
   applicationLogs?: ApplicationLogEntry[];
   visaMilestones?: VisaMilestones;
   timeline?: CaseTimelineEntry[];
@@ -365,6 +369,10 @@ function upsertLocalProfile(params: {
         params.naDocTypes !== undefined
           ? params.naDocTypes.map((d) => normalizeDocType(d))
           : cur.naDocTypes || [],
+      customDocSlots:
+        params.customDocSlots !== undefined
+          ? normalizeCustomDocSlots(params.customDocSlots)
+          : normalizeCustomDocSlots(cur.customDocSlots),
       applicationLogs:
         params.applicationLogs !== undefined
           ? params.applicationLogs.map((l) => normalizeApplicationLogEntry(l))
@@ -403,6 +411,7 @@ function upsertLocalProfile(params: {
       phone: params.phone,
     }),
     naDocTypes: (params.naDocTypes || []).map((d) => normalizeDocType(d)),
+    customDocSlots: normalizeCustomDocSlots(params.customDocSlots),
     applicationLogs: (params.applicationLogs || []).map((l) => normalizeApplicationLogEntry(l)),
     visaMilestones: normalizeVisaMilestones(params.visaMilestones),
     timeline: (params.timeline || [])
@@ -1021,6 +1030,9 @@ app.put("/api/admin/vault/:id", requireAdminSession, (req: Request, res: Respons
     extractedJson: extracted,
     naDocTypes: Array.isArray(body.naDocTypes)
       ? body.naDocTypes.map((d: any) => normalizeDocType(String(d)))
+      : undefined,
+    customDocSlots: Array.isArray(body.customDocSlots)
+      ? normalizeCustomDocSlots(body.customDocSlots)
       : undefined,
     applicationLogs: Array.isArray(body.applicationLogs) ? body.applicationLogs : undefined,
     visaMilestones: Array.isArray(body.visaMilestones)

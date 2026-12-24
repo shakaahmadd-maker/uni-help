@@ -52,6 +52,7 @@ import {
   APPLICATION_STATUSES,
   CASE_TIMELINE_TAGS,
   VaultDocType,
+  CustomDocSlot,
   ApplicationStatus,
   ApplicationLogEntry,
   CaseTimelineTag,
@@ -63,12 +64,67 @@ import {
   StudentVaultDocItem,
   fileToBase64,
   resolveFileMimeType,
+  getVaultDocTypeLabel,
+  createCustomDocSlotId,
 } from "../api/vault";
 import { authApi } from "../api/auth";
 import { getAuthToken, setAuthToken } from "../api/client";
 import { downloadStudentDossierPdf } from "../utils/dossierPdf";
 import { buildZipBlob, ZipInputFile } from "../utils/zipBuilder";
 import { BulkApplicationsCsvModal, BulkStudentsCsvModal } from "./VaultCsvModals";
+
+const CUSTOM_SLOT_PRESETS: Array<{ label: string; description: string; acceptedFormats: string }> = [
+  {
+    label: "APS Certificate",
+    description: "Akademische Prüfstelle verification certificate (required for Germany)",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  {
+    label: "MOI Certificate",
+    description: "Medium of Instruction letter confirming English-taught degree",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  {
+    label: "CNIC / National ID",
+    description: "Front and back scan of national identity card",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  {
+    label: "Hope Certificate",
+    description: "Provisional graduation or expected completion certificate",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  {
+    label: "Module Handbook",
+    description: "Official course descriptions / syllabus with credit hours",
+    acceptedFormats: "PDF, DOC, DOCX",
+  },
+  {
+    label: "Research Proposal",
+    description: "Proposed research topic, methodology, and objectives",
+    acceptedFormats: "PDF, DOC, DOCX",
+  },
+  {
+    label: "Blocked Account",
+    description: "Sperrkonto or official financial proof confirmation",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  {
+    label: "GRE / GMAT Score",
+    description: "Official graduate admissions standardized test report",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  {
+    label: "Portfolio",
+    description: "Design, architecture, or creative project portfolio",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+  {
+    label: "Police Clearance",
+    description: "Police character / background clearance certificate",
+    acceptedFormats: "PDF, JPG, PNG",
+  },
+];
 
 interface StudentVaultPageProps {
   studentId?: string;
@@ -81,7 +137,7 @@ type StudentFilter = "all" | "verified" | "draft";
 interface QueuedUploadFile {
   id: string;
   file: File;
-  docType: VaultDocType;
+  docType: string;
 }
 
 interface ToastMessage {
@@ -185,7 +241,8 @@ function normalizeClientAppStatus(raw?: string): ApplicationStatus {
 }
 
 function isApplicationDocType(docType: string): boolean {
-  return (APPLICATION_DOC_TYPES as readonly string[]).includes(String(docType || "").toUpperCase());
+  const upper = String(docType || "").toUpperCase();
+  return (APPLICATION_DOC_TYPES as readonly string[]).includes(upper) || upper.startsWith("CUSTOM_");
 }
 
 /**
@@ -691,17 +748,25 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const [queuedFiles, setQueuedFiles] = useState<QueuedUploadFile[]>([]);
   const [uploadingQueue, setUploadingQueue] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
-  const [slotUploading, setSlotUploading] = useState<VaultDocType | null>(null);
+  const [slotUploading, setSlotUploading] = useState<string | null>(null);
   const [clearingEmptyDocs, setClearingEmptyDocs] = useState(false);
-  const [dragOverSlot, setDragOverSlot] = useState<VaultDocType | null>(null);
+  const [dragOverSlot, setDragOverSlot] = useState<string | null>(null);
   const [dragOverZone, setDragOverZone] = useState<"app" | "other" | null>(null);
   const [otherDocSearch, setOtherDocSearch] = useState("");
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
   const [editingDocName, setEditingDocName] = useState("");
-  const [editingDocType, setEditingDocType] = useState<VaultDocType>("OTHER");
+  const [editingDocType, setEditingDocType] = useState<string>("OTHER");
   const [savingDocEdit, setSavingDocEdit] = useState(false);
   const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
+
+  // Custom Document Placeholders modal state
+  const [showAddSlotModal, setShowAddSlotModal] = useState(false);
+  const [newSlotLabel, setNewSlotLabel] = useState("");
+  const [newSlotDescription, setNewSlotDescription] = useState("");
+  const [newSlotFormats, setNewSlotFormats] = useState("PDF, JPG, PNG, DOC, DOCX");
+  const [savingCustomSlot, setSavingCustomSlot] = useState(false);
+  const [confirmRemoveSlotId, setConfirmRemoveSlotId] = useState<string | null>(null);
 
   // Document preview modal state
   const [previewDoc, setPreviewDoc] = useState<StudentVaultDocItem | null>(null);
@@ -888,7 +953,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     return all.filter(
       (d) =>
         d.fileName.toLowerCase().includes(q) ||
-        (VAULT_DOC_TYPE_META[d.docType as VaultDocType]?.label || d.docType)
+        getVaultDocTypeLabel(d.docType, activeProfile?.customDocSlots)
           .toLowerCase()
           .includes(q)
     );
@@ -1270,7 +1335,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       for (const doc of applicationDocs) {
         const { blob } = await vaultApi.fetchCounselorDocumentBlob(doc.id);
         const bytes = new Uint8Array(await blob.arrayBuffer());
-        const slotLabel = (VAULT_DOC_TYPE_META[doc.docType as VaultDocType]?.label || doc.docType)
+        const slotLabel = getVaultDocTypeLabel(doc.docType, activeProfile.customDocSlots)
           .replace(/[^a-zA-Z0-9]+/g, "_")
           .replace(/^_|_$/g, "");
         const cleanFile = (doc.fileName || "document.pdf").replace(/[^a-zA-Z0-9._-]+/g, "_");
@@ -1310,8 +1375,8 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
   const openMissingDocsEmailComposer = () => {
     if (!activeProfile) return;
-    const missingLabels = (activeProfile.readiness?.missingCoreTypes || []).map(
-      (t) => VAULT_DOC_TYPE_META[t]?.label || t
+    const missingLabels = (activeProfile.readiness?.missingCoreTypes || []).map((t) =>
+      getVaultDocTypeLabel(t, activeProfile.customDocSlots)
     );
     const subject = `Action Required: Missing Application Documents — ${activeProfile.fullName} (UniHelp Consultants)`;
     const checklist =
@@ -1390,7 +1455,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const MAX_SINGLE_FILE_BYTES = 15 * 1024 * 1024;
   const MAX_BATCH_RAW_BYTES = 3.5 * 1024 * 1024; // ~4.7 MB base64 JSON per request — safe across all reverse proxies
 
-  const uploadBatchedItems = async <T extends { docType: VaultDocType; file: File }>(
+  const uploadBatchedItems = async <T extends { docType: string; file: File }>(
     items: T[],
     onBatchSuccess?: (batchItems: T[], profile: StudentVaultProfileDetail | null) => void
   ): Promise<{ uploadedCount: number; latestProfile: StudentVaultProfileDetail | null }> => {
@@ -1455,15 +1520,16 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     return { uploadedCount, latestProfile };
   };
 
-  const uploadFilesForSlot = async (slot: VaultDocType, files: FileList | File[]) => {
+  const uploadFilesForSlot = async (slot: string, files: FileList | File[]) => {
     if (!activeProfile) return;
     const list = Array.from(files);
     if (list.length === 0) return;
     setSlotUploading(slot);
     try {
       const { uploadedCount } = await uploadBatchedItems(list.map((file) => ({ docType: slot, file })));
+      const slotName = getVaultDocTypeLabel(slot, activeProfile.customDocSlots);
       pushToast(
-        `Uploaded ${uploadedCount} file${uploadedCount > 1 ? "s" : ""} to ${VAULT_DOC_TYPE_META[slot].label}.`,
+        `Uploaded ${uploadedCount} file${uploadedCount > 1 ? "s" : ""} to ${slotName}.`,
         "success"
       );
     } catch (err: any) {
@@ -1479,7 +1545,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     if (arr.length === 0) return;
     const nextItems: QueuedUploadFile[] = arr.map((file) => {
       const auto = autoClassifyDocType(file.name);
-      const docType: VaultDocType =
+      const docType: string =
         defaultFolder === "other" && isApplicationDocType(auto) ? auto : auto;
       return {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1511,18 +1577,17 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     }
   };
 
-  const handleToggleNaSlot = async (slot: VaultDocType) => {
+  const handleToggleNaSlot = async (slot: string) => {
     if (!activeProfile) return;
     const cur = activeProfile.naDocTypes || [];
     const exists = cur.includes(slot);
     const next = exists ? cur.filter((d) => d !== slot) : [...cur, slot];
+    const slotName = getVaultDocTypeLabel(slot, activeProfile.customDocSlots);
     try {
       const updated = await vaultApi.saveProfile(activeProfile.studentId, { naDocTypes: next });
       syncProfileState(updated);
       pushToast(
-        exists
-          ? `${VAULT_DOC_TYPE_META[slot].label} restored as required.`
-          : `${VAULT_DOC_TYPE_META[slot].label} marked N/A.`,
+        exists ? `${slotName} restored as required.` : `${slotName} marked N/A.`,
         "info"
       );
     } catch (err: any) {
@@ -1530,10 +1595,88 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     }
   };
 
+  const handleAddCustomSlot = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!activeProfile) return;
+    const cleanLabel = newSlotLabel.trim().replace(/\s+/g, " ");
+    if (!cleanLabel) {
+      pushToast("Enter a document placeholder name.", "error");
+      return;
+    }
+    const existingSlots = activeProfile.customDocSlots || [];
+    if (existingSlots.length >= 30) {
+      pushToast("Maximum 30 custom placeholders allowed per student.", "error");
+      return;
+    }
+    const duplicateLabel =
+      existingSlots.some((s) => s.label.toLowerCase() === cleanLabel.toLowerCase()) ||
+      CORE_APPLICATION_DOC_TYPES.some(
+        (core) => VAULT_DOC_TYPE_META[core].label.toLowerCase() === cleanLabel.toLowerCase()
+      );
+    if (duplicateLabel) {
+      pushToast(`"${cleanLabel}" already exists in this student's checklist.`, "error");
+      return;
+    }
+
+    const newSlot: CustomDocSlot = {
+      id: createCustomDocSlotId(
+        cleanLabel,
+        existingSlots.map((s) => s.id)
+      ),
+      label: cleanLabel.slice(0, 80),
+      description:
+        newSlotDescription.trim().slice(0, 200) ||
+        `Required supporting document: ${cleanLabel.slice(0, 80)}`,
+      acceptedFormats: newSlotFormats.trim().slice(0, 80) || "PDF, JPG, PNG, DOC, DOCX",
+    };
+
+    setSavingCustomSlot(true);
+    try {
+      const updated = await vaultApi.saveProfile(activeProfile.studentId, {
+        customDocSlots: [...existingSlots, newSlot],
+      });
+      syncProfileState(updated);
+      setShowAddSlotModal(false);
+      setNewSlotLabel("");
+      setNewSlotDescription("");
+      setNewSlotFormats("PDF, JPG, PNG, DOC, DOCX");
+      pushToast(`Added "${newSlot.label}" document placeholder.`, "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Could not add document placeholder.", "error");
+    } finally {
+      setSavingCustomSlot(false);
+    }
+  };
+
+  const handleRemoveCustomSlot = async (slotId: string) => {
+    if (!activeProfile) return;
+    const existingSlots = activeProfile.customDocSlots || [];
+    const removed = existingSlots.find((s) => s.id === slotId);
+    const nextSlots = existingSlots.filter((s) => s.id !== slotId);
+    const nextNa = (activeProfile.naDocTypes || []).filter((d) => d !== slotId);
+    setSavingCustomSlot(true);
+    try {
+      const updated = await vaultApi.saveProfile(activeProfile.studentId, {
+        customDocSlots: nextSlots,
+        naDocTypes: nextNa,
+      });
+      syncProfileState(updated);
+      setConfirmRemoveSlotId(null);
+      pushToast(
+        `Removed "${removed?.label || "custom"}" placeholder (uploaded files are kept safely in the list below).`,
+        "info"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Could not remove document placeholder.", "error");
+    } finally {
+      setSavingCustomSlot(false);
+    }
+  };
+
   const handleStartEditDoc = (doc: StudentVaultDocItem) => {
     setEditingDocId(doc.id);
     setEditingDocName(doc.fileName);
-    setEditingDocType((doc.docType as VaultDocType) || "OTHER");
+    setEditingDocType(doc.docType || "OTHER");
   };
 
   const handleSaveDocEdit = async (docId: string) => {
@@ -1825,8 +1968,8 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
   const openWhatsAppComposer = () => {
     if (!activeProfile) return;
-    const missingLabels = (activeProfile.readiness?.missingCoreTypes || []).map(
-      (t) => VAULT_DOC_TYPE_META[t]?.label || t
+    const missingLabels = (activeProfile.readiness?.missingCoreTypes || []).map((t) =>
+      getVaultDocTypeLabel(t, activeProfile.customDocSlots)
     );
     const portalLink = getStudentUploadPortalUrl();
     const missingSection =
@@ -2570,7 +2713,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                   key={docType}
                                   className="px-2 py-0.5 rounded-md bg-white border border-amber-200 text-amber-900 text-[11px] font-semibold"
                                 >
-                                  {VAULT_DOC_TYPE_META[docType]?.label || docType}
+                                  {getVaultDocTypeLabel(docType, activeProfile.customDocSlots)}
                                 </span>
                               ))}
                             </div>
@@ -3149,16 +3292,35 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                             Smart Document Readiness Checklist
                           </h2>
                           <p className="text-xs text-slate-500">
-                            All 10 core admission documents (including Matric SSC & Inter HSSC)
-                            mapped for university portals and AutoFill.
+                            All {CORE_APPLICATION_DOC_TYPES.length} core admission documents
+                            {(activeProfile.customDocSlots?.length || 0) > 0
+                              ? ` + ${activeProfile.customDocSlots?.length} custom placeholder${
+                                  activeProfile.customDocSlots?.length === 1 ? "" : "s"
+                                }`
+                              : " (including Matric SSC & Inter HSSC)"}{" "}
+                            mapped for university portals, Student Portal, and AutoFill.
                           </p>
                         </div>
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewSlotLabel("");
+                              setNewSlotDescription("");
+                              setNewSlotFormats("PDF, JPG, PNG, DOC, DOCX");
+                              setShowAddSlotModal(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#1E3A8A]/25 bg-blue-50/70 hover:bg-blue-100/80 text-[#1E3A8A] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Add Placeholder
+                          </button>
                           <div className="text-right tabular-nums">
                             <div className="text-xs font-bold text-slate-800">
                               {activeProfile.readiness?.readyCount ?? 0} of{" "}
                               {activeProfile.readiness?.applicableCount ??
-                                CORE_APPLICATION_DOC_TYPES.length}{" "}
+                                CORE_APPLICATION_DOC_TYPES.length +
+                                  (activeProfile.customDocSlots?.length || 0)}{" "}
                               Ready
                             </div>
                             <div className="w-32 h-1.5 bg-slate-200 rounded-full overflow-hidden mt-1">
@@ -3249,12 +3411,30 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                         );
                       })()}
 
-                      {/* 2-Column 10-Slot Core Checklist Grid */}
+                      {/* 2-Column Core + Custom Placeholders Checklist Grid */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {CORE_APPLICATION_DOC_TYPES.map((slot) => {
-                          const meta = VAULT_DOC_TYPE_META[slot];
+                        {[
+                          ...CORE_APPLICATION_DOC_TYPES.map((slot) => ({
+                            id: slot as string,
+                            label: VAULT_DOC_TYPE_META[slot].label,
+                            description: VAULT_DOC_TYPE_META[slot].description,
+                            acceptedFormats: VAULT_DOC_TYPE_META[slot].acceptedFormats,
+                            isCustom: false,
+                          })),
+                          ...(activeProfile.customDocSlots || []).map((custom) => ({
+                            id: custom.id,
+                            label: custom.label,
+                            description:
+                              custom.description ||
+                              `Custom required document placeholder (${custom.label})`,
+                            acceptedFormats:
+                              custom.acceptedFormats || "PDF, JPG, PNG, DOC, DOCX",
+                            isCustom: true,
+                          })),
+                        ].map((slotItem) => {
+                          const slot = slotItem.id;
                           const slotDocs = applicationDocs.filter(
-                            (d) => String(d.docType).toUpperCase() === slot
+                            (d) => String(d.docType).toUpperCase() === slot.toUpperCase()
                           );
                           const isNa = (activeProfile.naDocTypes || []).includes(slot);
                           const isReady = slotDocs.length > 0;
@@ -3323,8 +3503,13 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                       )}
                                     </span>
                                     <h3 className="text-xs font-bold text-slate-900 truncate">
-                                      {meta.label}
+                                      {slotItem.label}
                                     </h3>
+                                    {slotItem.isCustom && (
+                                      <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-[#1E3A8A] border border-blue-200">
+                                        Custom
+                                      </span>
+                                    )}
                                   </div>
                                   <p className="text-[11px] text-slate-500 mt-1 line-clamp-1">
                                     {isReady
@@ -3335,21 +3520,52 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                         }`
                                       : isNa
                                       ? "Marked Not Applicable for this student"
-                                      : meta.description}
+                                      : slotItem.description}
                                   </p>
                                 </div>
 
-                                <span
-                                  className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                                    isReady
-                                      ? "bg-emerald-100 text-emerald-800 border-emerald-200"
-                                      : isNa
-                                      ? "bg-slate-200 text-slate-700 border-slate-300"
-                                      : "bg-rose-50 text-rose-700 border-rose-200"
-                                  }`}
-                                >
-                                  {isReady ? "Uploaded" : isNa ? "N/A" : "Missing"}
-                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                      isReady
+                                        ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                                        : isNa
+                                        ? "bg-slate-200 text-slate-700 border-slate-300"
+                                        : "bg-rose-50 text-rose-700 border-rose-200"
+                                    }`}
+                                  >
+                                    {isReady ? "Uploaded" : isNa ? "N/A" : "Missing"}
+                                  </span>
+                                  {slotItem.isCustom &&
+                                    (confirmRemoveSlotId === slot ? (
+                                      <div className="flex items-center gap-1 ml-1">
+                                        <button
+                                          type="button"
+                                          disabled={savingCustomSlot}
+                                          onClick={() => handleRemoveCustomSlot(slot)}
+                                          className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+                                        >
+                                          Remove
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmRemoveSlotId(null)}
+                                          className="px-1.5 py-0.5 rounded border border-slate-200 bg-white text-slate-600 text-[10px] font-medium cursor-pointer"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        title={`Remove "${slotItem.label}" placeholder`}
+                                        onClick={() => setConfirmRemoveSlotId(slot)}
+                                        className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    ))}
+                                </div>
                               </div>
 
                               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
@@ -3364,7 +3580,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                     ? slotDocs[0].fileSizeBytes
                                       ? formatFileSize(slotDocs[0].fileSizeBytes)
                                       : "Needs 1-time re-upload (pre-update file) · click Add / Replace"
-                                    : `Drop file or click upload · ${meta.acceptedFormats}`}
+                                    : `Drop file or click upload · ${slotItem.acceptedFormats}`}
                                 </span>
 
                                 <div className="flex items-center gap-1.5">
@@ -3441,6 +3657,30 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                             </div>
                           );
                         })}
+
+                        {/* Add Custom Document Placeholder Card */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewSlotLabel("");
+                            setNewSlotDescription("");
+                            setNewSlotFormats("PDF, JPG, PNG, DOC, DOCX");
+                            setShowAddSlotModal(true);
+                          }}
+                          className="rounded-2xl border-2 border-dashed border-slate-300 hover:border-[#1E3A8A] bg-slate-50/60 hover:bg-blue-50/40 p-4 transition flex items-center justify-center gap-3 text-left cursor-pointer min-h-[104px] group"
+                        >
+                          <span className="w-9 h-9 rounded-xl bg-white border border-slate-200 group-hover:border-[#1E3A8A]/40 group-hover:bg-[#1E3A8A] group-hover:text-white text-[#1E3A8A] flex items-center justify-center shrink-0 transition">
+                            <Plus className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-800 group-hover:text-[#1E3A8A]">
+                              Add Custom Document Placeholder
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              Create extra slots like APS, MOI, CNIC, Hope Certificate, Portfolio, or Module Handbook
+                            </p>
+                          </div>
+                        </button>
                       </div>
 
                       {/* Multi-file Bulk Dropzone */}
@@ -3533,7 +3773,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                       setQueuedFiles((prev) =>
                                         prev.map((q) =>
                                           q.id === item.id
-                                            ? { ...q, docType: e.target.value as VaultDocType }
+                                            ? { ...q, docType: e.target.value }
                                             : q
                                         )
                                       )
@@ -3543,6 +3783,11 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                     {Object.entries(VAULT_DOC_TYPE_META).map(([k, m]) => (
                                       <option key={k} value={k}>
                                         {m.label}
+                                      </option>
+                                    ))}
+                                    {(activeProfile.customDocSlots || []).map((cs) => (
+                                      <option key={cs.id} value={cs.id}>
+                                        {cs.label} (Custom)
                                       </option>
                                     ))}
                                   </select>
@@ -3597,6 +3842,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                               <DocumentRow
                                 key={doc.id}
                                 doc={doc}
+                                customDocSlots={activeProfile.customDocSlots}
                                 isEditing={editingDocId === doc.id}
                                 editingName={editingDocName}
                                 editingType={editingDocType}
@@ -3725,7 +3971,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                       setQueuedFiles((prev) =>
                                         prev.map((q) =>
                                           q.id === item.id
-                                            ? { ...q, docType: e.target.value as VaultDocType }
+                                            ? { ...q, docType: e.target.value }
                                             : q
                                         )
                                       )
@@ -3735,6 +3981,11 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                     {Object.entries(VAULT_DOC_TYPE_META).map(([k, m]) => (
                                       <option key={k} value={k}>
                                         {m.label}
+                                      </option>
+                                    ))}
+                                    {(activeProfile.customDocSlots || []).map((cs) => (
+                                      <option key={cs.id} value={cs.id}>
+                                        {cs.label} (Custom)
                                       </option>
                                     ))}
                                   </select>
@@ -3786,6 +4037,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                               <DocumentRow
                                 key={doc.id}
                                 doc={doc}
+                                customDocSlots={activeProfile.customDocSlots}
                                 isEditing={editingDocId === doc.id}
                                 editingName={editingDocName}
                                 editingType={editingDocType}
@@ -4566,8 +4818,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
               <div className="min-w-0">
                 <h3 className="text-sm font-bold truncate">{previewDoc.fileName}</h3>
                 <p className="text-[11px] text-blue-200">
-                  {VAULT_DOC_TYPE_META[previewDoc.docType as VaultDocType]?.label ||
-                    previewDoc.docType}
+                  {getVaultDocTypeLabel(previewDoc.docType, activeProfile?.customDocSlots)}
                   {previewDoc.fileSizeBytes ? ` · ${formatFileSize(previewDoc.fileSizeBytes)}` : ""}
                 </p>
               </div>
@@ -4948,6 +5199,138 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         </div>
       )}
 
+      {/* ==================== MODAL: ADD CUSTOM DOCUMENT PLACEHOLDER ==================== */}
+      {showAddSlotModal && activeProfile && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !savingCustomSlot && setShowAddSlotModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#172554] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold">Add Document Placeholder</h3>
+                <p className="text-[11px] text-blue-200 mt-0.5">
+                  Adds a new required upload slot to {activeProfile.fullName}&apos;s checklist &amp; Student Portal
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingCustomSlot}
+                onClick={() => setShowAddSlotModal(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 text-blue-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddCustomSlot} className="p-5 space-y-4">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
+                  Quick-Pick Common Documents
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {CUSTOM_SLOT_PRESETS.map((preset) => {
+                    const alreadyAdded = (activeProfile.customDocSlots || []).some(
+                      (s) => s.label.toLowerCase() === preset.label.toLowerCase()
+                    );
+                    const isSelected =
+                      newSlotLabel.trim().toLowerCase() === preset.label.toLowerCase();
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={alreadyAdded}
+                        onClick={() => {
+                          setNewSlotLabel(preset.label);
+                          setNewSlotDescription(preset.description);
+                          setNewSlotFormats(preset.acceptedFormats);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                          isSelected
+                            ? "bg-[#1E3A8A] text-white border-[#1E3A8A]"
+                            : "bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-[#1E3A8A] border-slate-200 hover:border-blue-300"
+                        }`}
+                      >
+                        {alreadyAdded ? `✓ ${preset.label}` : `+ ${preset.label}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Placeholder Name <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={newSlotLabel}
+                  onChange={(e) => setNewSlotLabel(e.target.value)}
+                  placeholder="e.g. APS Certificate, MOI Letter, Research Proposal..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#1E3A8A] focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Helper Description <span className="text-slate-400 font-normal">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={newSlotDescription}
+                  onChange={(e) => setNewSlotDescription(e.target.value)}
+                  placeholder="Short note telling counselor & student what to upload"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#1E3A8A] focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Accepted Formats Label
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={newSlotFormats}
+                  onChange={(e) => setNewSlotFormats(e.target.value)}
+                  placeholder="PDF, JPG, PNG, DOC, DOCX"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#1E3A8A] focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={savingCustomSlot}
+                  onClick={() => setShowAddSlotModal(false)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCustomSlot || !newSlotLabel.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                >
+                  {savingCustomSlot ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="w-3.5 h-3.5" />
+                  )}
+                  {savingCustomSlot ? "Adding..." : "Add Placeholder"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* ==================== TOAST CONTAINER ==================== */}
       <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-3 sm:px-0">
         {toasts.map((t) => (
@@ -4981,14 +5364,15 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 // ============================================
 interface DocumentRowProps {
   doc: StudentVaultDocItem;
+  customDocSlots?: CustomDocSlot[];
   isEditing: boolean;
   editingName: string;
-  editingType: VaultDocType;
+  editingType: string;
   savingEdit: boolean;
   confirmDelete: boolean;
   deleting: boolean;
   onEditNameChange: (val: string) => void;
-  onEditTypeChange: (val: VaultDocType) => void;
+  onEditTypeChange: (val: string) => void;
   onStartEdit: () => void;
   onCancelEdit: () => void;
   onSaveEdit: () => void;
@@ -5001,6 +5385,7 @@ interface DocumentRowProps {
 
 const DocumentRow: React.FC<DocumentRowProps> = ({
   doc,
+  customDocSlots,
   isEditing,
   editingName,
   editingType,
@@ -5018,7 +5403,7 @@ const DocumentRow: React.FC<DocumentRowProps> = ({
   onCancelDelete,
   onConfirmDelete,
 }) => {
-  const typeLabel = VAULT_DOC_TYPE_META[doc.docType as VaultDocType]?.label || doc.docType;
+  const typeLabel = getVaultDocTypeLabel(doc.docType, customDocSlots);
 
   if (isEditing) {
     return (
@@ -5031,12 +5416,17 @@ const DocumentRow: React.FC<DocumentRowProps> = ({
         />
         <select
           value={editingType}
-          onChange={(e) => onEditTypeChange(e.target.value as VaultDocType)}
+          onChange={(e) => onEditTypeChange(e.target.value)}
           className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium outline-none"
         >
           {Object.entries(VAULT_DOC_TYPE_META).map(([k, m]) => (
             <option key={k} value={k}>
               {m.label}
+            </option>
+          ))}
+          {(customDocSlots || []).map((cs) => (
+            <option key={cs.id} value={cs.id}>
+              {cs.label} (Custom)
             </option>
           ))}
         </select>

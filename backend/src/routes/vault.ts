@@ -7,6 +7,7 @@ import {
   vaultStore,
   MAX_EXTENSION_ZIP_BYTES,
   normalizeDocType,
+  normalizeCustomDocSlots,
   normalizeExtractedJson,
   decodeBase64Payload,
   saveVaultFileBuffer,
@@ -55,7 +56,18 @@ const updateProfileSchema = z.object({
   phone: z.string().max(120).optional().nullable(),
   status: z.enum(["draft", "verified"]).optional(),
   extractedJson: z.record(z.string(), z.any()).optional(),
-  naDocTypes: z.array(z.string()).max(20).optional(),
+  naDocTypes: z.array(z.string().max(64)).max(50).optional(),
+  customDocSlots: z
+    .array(
+      z.object({
+        id: z.string().max(64).optional(),
+        label: z.string().min(1).max(80),
+        description: z.string().max(200).optional(),
+        acceptedFormats: z.string().max(80).optional(),
+      })
+    )
+    .max(30)
+    .optional(),
   applicationLogs: z.array(z.any()).max(200).optional(),
   visaMilestones: z.tuple([z.boolean(), z.boolean(), z.boolean(), z.boolean()]).optional(),
   timeline: z.array(z.any()).max(200).optional(),
@@ -389,6 +401,10 @@ adminVaultRouter.put("/:id", async (req: Request, res: Response) => {
       naDocTypes: parsed.data.naDocTypes
         ? parsed.data.naDocTypes.map((d) => normalizeDocType(d))
         : undefined,
+      customDocSlots:
+        parsed.data.customDocSlots !== undefined
+          ? normalizeCustomDocSlots(parsed.data.customDocSlots)
+          : undefined,
       applicationLogs: parsed.data.applicationLogs,
       visaMilestones: parsed.data.visaMilestones,
       timeline: parsed.data.timeline,

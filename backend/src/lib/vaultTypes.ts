@@ -90,8 +90,83 @@ export interface ApplicationLogEntry {
   status: ApplicationStatus;
 }
 
+export interface CustomDocSlot {
+  id: string;
+  label: string;
+  description?: string;
+  acceptedFormats?: string;
+}
+
+export const CUSTOM_DOC_SLOT_ID_REGEX = /^CUSTOM_[A-Z0-9_]{2,48}$/;
+
+export function normalizeCustomDocSlot(raw: any): CustomDocSlot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const label = String(raw.label || "").trim().replace(/\s+/g, " ").slice(0, 80);
+  if (!label) return null;
+
+  let id = String(raw.id || "")
+    .toUpperCase()
+    .trim()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+
+  if (!id) {
+    const slug = label
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 36);
+    id = `CUSTOM_${slug || "DOC"}`;
+  } else if (!id.startsWith("CUSTOM_")) {
+    id = `CUSTOM_${id.slice(0, 40)}`;
+  } else {
+    id = id.slice(0, 55);
+  }
+
+  if (!CUSTOM_DOC_SLOT_ID_REGEX.test(id)) {
+    const fallbackSlug = label
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 32);
+    id = `CUSTOM_${fallbackSlug.length >= 2 ? fallbackSlug : "DOCUMENT"}`;
+  }
+
+  const description =
+    typeof raw.description === "string"
+      ? raw.description.trim().replace(/\s+/g, " ").slice(0, 200)
+      : "";
+  const acceptedFormats =
+    typeof raw.acceptedFormats === "string" && raw.acceptedFormats.trim()
+      ? raw.acceptedFormats.trim().slice(0, 80)
+      : "PDF, JPG, PNG, DOC, DOCX";
+
+  return {
+    id,
+    label,
+    description: description || undefined,
+    acceptedFormats,
+  };
+}
+
+export function normalizeCustomDocSlots(raw: any): CustomDocSlot[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: CustomDocSlot[] = [];
+  for (const item of raw) {
+    const normalized = normalizeCustomDocSlot(item);
+    if (!normalized) continue;
+    if (seen.has(normalized.id)) continue;
+    seen.add(normalized.id);
+    result.push(normalized);
+    if (result.length >= 30) break;
+  }
+  return result;
+}
+
 export interface VaultWorkspaceMeta {
-  naDocTypes: VaultDocType[];
+  naDocTypes: string[];
+  customDocSlots: CustomDocSlot[];
   applicationLogs: ApplicationLogEntry[];
   visaMilestones: VisaMilestones;
   timeline: CaseTimelineEntry[];
@@ -191,7 +266,7 @@ export interface VaultReadinessSummary {
   readyCount: number;
   applicableCount: number;
   totalCore: number;
-  missingCoreTypes: CoreApplicationDocType[];
+  missingCoreTypes: string[];
 }
 
 export interface ExtractedStudentProfile {
@@ -336,7 +411,8 @@ export interface VaultProfileRecord {
   email?: string | null;
   phone?: string | null;
   extractedJson: ExtractedStudentProfile;
-  naDocTypes?: VaultDocType[];
+  naDocTypes?: string[];
+  customDocSlots?: CustomDocSlot[];
   applicationLogs?: ApplicationLogEntry[];
   visaMilestones?: VisaMilestones;
   timeline?: CaseTimelineEntry[];
@@ -506,10 +582,13 @@ export function deleteExtensionReleaseFromDisk(fileUrl: string): void {
   deleteVaultFileFromDisk(fileUrl);
 }
 
-export function normalizeDocType(raw?: string): VaultDocType {
+export function normalizeDocType(raw?: string): string {
   const upper = String(raw || "OTHER").toUpperCase().trim().replace(/[\s-]+/g, "_");
   if ((VAULT_DOC_TYPES as readonly string[]).includes(upper)) {
     return upper as VaultDocType;
+  }
+  if (CUSTOM_DOC_SLOT_ID_REGEX.test(upper)) {
+    return upper;
   }
   if (["MATRIC", "SSC", "MATRICULATION", "O_LEVEL", "OLEVEL", "SSC_MATRIC"].includes(upper)) {
     return "MATRIC_SSC";
@@ -559,12 +638,14 @@ export function extractWorkspaceMeta(rawExtractedJson: any): VaultWorkspaceMeta 
       ? rawExtractedJson._workspaceMeta
       : {};
   const rawNa = Array.isArray(meta.naDocTypes) ? meta.naDocTypes : [];
-  const naSet = new Set<VaultDocType>();
+  const naSet = new Set<string>();
   for (const item of rawNa) {
     if (typeof item === "string" && item.trim()) {
       naSet.add(normalizeDocType(item));
     }
   }
+
+  const customDocSlots = normalizeCustomDocSlots(meta.customDocSlots);
 
   const rawLogs = Array.isArray(meta.applicationLogs) ? meta.applicationLogs : [];
   const applicationLogs: ApplicationLogEntry[] = rawLogs
@@ -580,6 +661,7 @@ export function extractWorkspaceMeta(rawExtractedJson: any): VaultWorkspaceMeta 
 
   return {
     naDocTypes: Array.from(naSet),
+    customDocSlots,
     applicationLogs,
     visaMilestones: normalizeVisaMilestones(meta.visaMilestones),
     timeline,
@@ -604,6 +686,7 @@ export function attachWorkspaceMetaToJson(
     ...profile,
     _workspaceMeta: {
       naDocTypes: Array.from(new Set(meta.naDocTypes.map((d) => normalizeDocType(d)))),
+      customDocSlots: normalizeCustomDocSlots(meta.customDocSlots),
       applicationLogs: meta.applicationLogs.map((l) => normalizeApplicationLogEntry(l)).slice(0, 200),
       visaMilestones: normalizeVisaMilestones(meta.visaMilestones),
       timeline: (meta.timeline || [])
@@ -620,28 +703,35 @@ export function attachWorkspaceMetaToJson(
 
 export function computeCoreReadiness(
   docs: Array<{ docType: string }>,
-  naDocTypes: string[] = []
+  naDocTypes: string[] = [],
+  customDocSlots: CustomDocSlot[] = []
 ): VaultReadinessSummary {
   const presentTypes = new Set(docs.map((d) => normalizeDocType(d.docType)));
   const naSet = new Set(naDocTypes.map((d) => normalizeDocType(d)));
-  const missingCoreTypes: CoreApplicationDocType[] = [];
+  const validCustomSlots = normalizeCustomDocSlots(customDocSlots);
+  const allRequiredSlots: string[] = [
+    ...CORE_APPLICATION_DOC_TYPES,
+    ...validCustomSlots.map((s) => s.id),
+  ];
+
+  const missingCoreTypes: string[] = [];
   let readyCount = 0;
   let applicableCount = 0;
 
-  for (const coreType of CORE_APPLICATION_DOC_TYPES) {
-    if (naSet.has(coreType)) continue;
+  for (const slotId of allRequiredSlots) {
+    if (naSet.has(slotId)) continue;
     applicableCount += 1;
-    if (presentTypes.has(coreType)) {
+    if (presentTypes.has(slotId)) {
       readyCount += 1;
     } else {
-      missingCoreTypes.push(coreType);
+      missingCoreTypes.push(slotId);
     }
   }
 
   return {
     readyCount,
     applicableCount,
-    totalCore: CORE_APPLICATION_DOC_TYPES.length,
+    totalCore: allRequiredSlots.length,
     missingCoreTypes,
   };
 }
@@ -858,7 +948,8 @@ export interface StudentPortalDashboardPayload {
   status: "draft" | "verified";
   updatedAt: string;
   readiness: VaultReadinessSummary;
-  naDocTypes: VaultDocType[];
+  naDocTypes: string[];
+  customDocSlots: CustomDocSlot[];
   visaMilestones: VisaMilestones;
   followUp: FollowUpReminder | null;
   applications: StudentPortalApplicationItem[];
@@ -892,7 +983,9 @@ export function buildStudentPortalPayload(
   });
 
   const naDocTypes = Array.isArray(profile.naDocTypes) ? profile.naDocTypes : [];
-  const readiness = profile.readiness || computeCoreReadiness(safeDocs, naDocTypes);
+  const customDocSlots = normalizeCustomDocSlots(profile.customDocSlots);
+  const readiness =
+    profile.readiness || computeCoreReadiness(safeDocs, naDocTypes, customDocSlots);
 
   const applications: StudentPortalApplicationItem[] = (profile.applicationLogs || []).map((a) => ({
     id: a.id,
@@ -941,6 +1034,7 @@ export function buildStudentPortalPayload(
     updatedAt: profile.updatedAt,
     readiness,
     naDocTypes,
+    customDocSlots,
     visaMilestones: normalizeVisaMilestones(profile.visaMilestones),
     followUp: normalizeFollowUp(profile.followUp),
     applications,

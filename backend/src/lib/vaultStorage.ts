@@ -6,15 +6,16 @@ import {
   ApplicationStatus,
   CaseTimelineEntry,
   CaseTimelineTag,
+  CustomDocSlot,
   FollowUpReminder,
   VisaMilestones,
   VaultDocRecord,
-  VaultDocType,
   VaultProfileRecord,
   ExtensionTokenRecord,
   ExtensionReleaseRecord,
   normalizeExtractedJson,
   normalizeDocType,
+  normalizeCustomDocSlots,
   normalizeApplicationStatus,
   normalizeApplicationLogEntry,
   normalizeTimelineTag,
@@ -149,6 +150,9 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
   const naDocTypes = Array.isArray(row.naDocTypes)
     ? row.naDocTypes.map((d: any) => normalizeDocType(String(d)))
     : meta.naDocTypes;
+  const customDocSlots = Array.isArray(row.customDocSlots)
+    ? normalizeCustomDocSlots(row.customDocSlots)
+    : meta.customDocSlots;
   const applicationLogs = Array.isArray(row.applicationLogs)
     ? row.applicationLogs.map((l: any) => normalizeApplicationLogEntry(l))
     : meta.applicationLogs;
@@ -184,11 +188,12 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
       phone: row.phone,
     }),
     naDocTypes,
+    customDocSlots,
     applicationLogs,
     visaMilestones,
     timeline,
     followUp,
-    readiness: computeCoreReadiness(documents, naDocTypes),
+    readiness: computeCoreReadiness(documents, naDocTypes, customDocSlots),
     portalAccess: {
       hasPin: Boolean(portalPinHash),
       pinUpdatedAt: portalPinUpdatedAt,
@@ -331,7 +336,8 @@ export const vaultStore = {
     email?: string | null;
     phone?: string | null;
     extractedJson?: Partial<ExtractedStudentProfile>;
-    naDocTypes?: VaultDocType[];
+    naDocTypes?: string[];
+    customDocSlots?: CustomDocSlot[];
     applicationLogs?: ApplicationLogEntry[];
     visaMilestones?: VisaMilestones;
     timeline?: CaseTimelineEntry[];
@@ -359,6 +365,10 @@ export const vaultStore = {
           params.naDocTypes !== undefined
             ? params.naDocTypes.map((d) => normalizeDocType(d))
             : existingMeta.naDocTypes,
+        customDocSlots:
+          params.customDocSlots !== undefined
+            ? normalizeCustomDocSlots(params.customDocSlots)
+            : existingMeta.customDocSlots,
         applicationLogs:
           params.applicationLogs !== undefined
             ? params.applicationLogs.map((l) => normalizeApplicationLogEntry(l))
@@ -440,6 +450,10 @@ export const vaultStore = {
         params.naDocTypes !== undefined
           ? params.naDocTypes.map((d) => normalizeDocType(d))
           : current.naDocTypes ?? existingMeta.naDocTypes;
+      const nextCustomSlots =
+        params.customDocSlots !== undefined
+          ? normalizeCustomDocSlots(params.customDocSlots)
+          : current.customDocSlots ?? existingMeta.customDocSlots;
       const nextLogs =
         params.applicationLogs !== undefined
           ? params.applicationLogs.map((l) => normalizeApplicationLogEntry(l))
@@ -478,6 +492,7 @@ export const vaultStore = {
         phone: cleanPhone !== null ? cleanPhone : current.phone,
         extractedJson: mergedExtracted,
         naDocTypes: nextNa,
+        customDocSlots: nextCustomSlots,
         applicationLogs: nextLogs,
         visaMilestones: nextMilestones,
         timeline: nextTimeline,
@@ -505,6 +520,7 @@ export const vaultStore = {
     }
 
     const nextNa = (params.naDocTypes || []).map((d) => normalizeDocType(d));
+    const nextCustomSlots = normalizeCustomDocSlots(params.customDocSlots);
     const nextLogs = (params.applicationLogs || []).map((l) => normalizeApplicationLogEntry(l));
     const nextMilestones = normalizeVisaMilestones(params.visaMilestones);
     const nextTimeline = (params.timeline || [])
@@ -524,6 +540,7 @@ export const vaultStore = {
         phone: cleanPhone,
       }),
       naDocTypes: nextNa,
+      customDocSlots: nextCustomSlots,
       applicationLogs: nextLogs,
       visaMilestones: nextMilestones,
       timeline: nextTimeline,
@@ -542,7 +559,7 @@ export const vaultStore = {
 
   async addDocument(params: {
     profileId: string;
-    docType: VaultDocType;
+    docType: string;
     fileName: string;
     mimeType: string;
     fileUrl: string;
@@ -627,7 +644,7 @@ export const vaultStore = {
 
   async updateDocument(
     docId: string,
-    updates: { docType?: VaultDocType; fileName?: string }
+    updates: { docType?: string; fileName?: string }
   ): Promise<VaultDocRecord | null> {
     const cleanId = String(docId || "").trim();
     if (!cleanId) return null;

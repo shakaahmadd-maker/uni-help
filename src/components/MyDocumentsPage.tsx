@@ -36,6 +36,7 @@ import {
   StudentPortalDashboardData,
   fileToBase64,
   resolveFileMimeType,
+  getVaultDocTypeLabel,
 } from "../api/vault";
 
 interface MyDocumentsPageProps {
@@ -47,7 +48,7 @@ type PortalTab = "overview" | "applications" | "documents" | "timeline" | "profi
 interface StagedFile {
   id: string;
   file: File;
-  docType: VaultDocType;
+  docType: string;
 }
 
 const VISA_JOURNEY_STEPS = [
@@ -279,7 +280,7 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
     }
   };
 
-  const stageFiles = (files: FileList | File[], forcedDocType?: VaultDocType) => {
+  const stageFiles = (files: FileList | File[], forcedDocType?: string) => {
     const items = Array.from(files).map((file) => ({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       file,
@@ -959,7 +960,7 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                           </p>
                           <p className="text-xs text-slate-600 leading-relaxed">
                             {dashboard.readiness.missingCoreTypes
-                              .map((dt) => VAULT_DOC_TYPE_META[dt]?.label || dt)
+                              .map((dt) => getVaultDocTypeLabel(dt, dashboard.customDocSlots))
                               .join(" · ")}
                           </p>
                         </div>
@@ -1223,10 +1224,23 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {CORE_APPLICATION_DOC_TYPES.map((slot) => {
+                    {[
+                      ...CORE_APPLICATION_DOC_TYPES.map((slot) => ({
+                        id: slot as string,
+                        label: VAULT_DOC_TYPE_META[slot].label,
+                        acceptedFormats: VAULT_DOC_TYPE_META[slot].acceptedFormats,
+                        isCustom: false,
+                      })),
+                      ...(dashboard.customDocSlots || []).map((cs) => ({
+                        id: cs.id,
+                        label: cs.label,
+                        acceptedFormats: cs.acceptedFormats || "PDF, JPG, PNG, DOC, DOCX",
+                        isCustom: true,
+                      })),
+                    ].map((slotItem) => {
+                      const slot = slotItem.id;
                       const slotDocs = docsBySlot[slot] || [];
                       const isNa = naSet.has(slot);
-                      const meta = VAULT_DOC_TYPE_META[slot];
                       return (
                         <div
                           key={slot}
@@ -1239,7 +1253,14 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                           }`}
                         >
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-900">{meta.label}</p>
+                            <p className="text-xs font-semibold text-slate-900">
+                              {slotItem.label}
+                              {slotItem.isCustom && (
+                                <span className="ml-1.5 text-[10px] font-medium text-[#1E3A8A]">
+                                  · Requested by Counselor
+                                </span>
+                              )}
+                            </p>
                             <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
                               {isNa ? (
                                 "Marked not required by counselor"
@@ -1254,7 +1275,7 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                                 <>
                                   <span className="text-amber-700 font-semibold">Missing</span>
                                   {" · "}
-                                  {meta.acceptedFormats}
+                                  {slotItem.acceptedFormats}
                                 </>
                               )}
                             </p>
@@ -1365,7 +1386,7 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                                 setStagedFiles((prev) =>
                                   prev.map((item) =>
                                     item.id === s.id
-                                      ? { ...item, docType: e.target.value as VaultDocType }
+                                      ? { ...item, docType: e.target.value }
                                       : item
                                   )
                                 )
@@ -1375,6 +1396,11 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                               {VAULT_DOC_TYPES.map((dt) => (
                                 <option key={dt} value={dt}>
                                   {VAULT_DOC_TYPE_META[dt].label}
+                                </option>
+                              ))}
+                              {(dashboard.customDocSlots || []).map((cs) => (
+                                <option key={cs.id} value={cs.id}>
+                                  {cs.label}
                                 </option>
                               ))}
                             </select>
@@ -1441,8 +1467,7 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
                             </p>
                             <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
                               <span className="font-semibold text-[#1E3A8A]">
-                                {VAULT_DOC_TYPE_META[doc.docType as VaultDocType]?.label ||
-                                  doc.docType}
+                                {getVaultDocTypeLabel(doc.docType, dashboard.customDocSlots)}
                               </span>
                               {doc.fileSizeBytes ? ` · ${formatFileSize(doc.fileSizeBytes)}` : ""}
                               {" · "}
@@ -1657,8 +1682,7 @@ export default function MyDocumentsPage({ onNavigateHome }: MyDocumentsPageProps
               <div className="min-w-0">
                 <p className="text-sm font-bold text-slate-900 truncate">{previewDoc.fileName}</p>
                 <p className="text-xs text-slate-500 tabular-nums">
-                  {VAULT_DOC_TYPE_META[previewDoc.docType as VaultDocType]?.label ||
-                    previewDoc.docType}
+                  {getVaultDocTypeLabel(previewDoc.docType, dashboard.customDocSlots)}
                   {previewDoc.fileSizeBytes ? ` · ${formatFileSize(previewDoc.fileSizeBytes)}` : ""}
                 </p>
               </div>

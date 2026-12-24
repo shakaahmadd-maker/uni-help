@@ -88,11 +88,18 @@ export interface ApplicationLogEntry {
   status: ApplicationStatus | "in_progress" | "submitted" | "offer_received";
 }
 
+export interface CustomDocSlot {
+  id: string;
+  label: string;
+  description?: string;
+  acceptedFormats?: string;
+}
+
 export interface VaultReadinessSummary {
   readyCount: number;
   applicableCount: number;
   totalCore: number;
-  missingCoreTypes: CoreApplicationDocType[];
+  missingCoreTypes: string[];
 }
 
 export const VAULT_DOC_TYPE_META: Record<
@@ -160,6 +167,42 @@ export const VAULT_DOC_TYPE_META: Record<
     acceptedFormats: "PDF, JPG, PNG, DOC, DOCX",
   },
 };
+
+export function getVaultDocTypeLabel(
+  docType: string,
+  customDocSlots?: CustomDocSlot[]
+): string {
+  const upper = String(docType || "").toUpperCase().trim();
+  const builtIn = VAULT_DOC_TYPE_META[upper as VaultDocType];
+  if (builtIn) return builtIn.label;
+  const custom = (customDocSlots || []).find((s) => s.id.toUpperCase() === upper);
+  if (custom) return custom.label;
+  if (upper.startsWith("CUSTOM_")) {
+    return upper
+      .slice(7)
+      .split("_")
+      .filter(Boolean)
+      .map((w) => w.charAt(0) + w.slice(1).toLowerCase())
+      .join(" ");
+  }
+  return docType || "Other";
+}
+
+export function createCustomDocSlotId(label: string, existingIds: string[] = []): string {
+  const baseSlug = String(label || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 34);
+  const safeBase = `CUSTOM_${baseSlug.length >= 2 ? baseSlug : "DOC"}`;
+  const existingSet = new Set(existingIds.map((id) => id.toUpperCase()));
+  if (!existingSet.has(safeBase)) return safeBase;
+  for (let i = 2; i <= 99; i += 1) {
+    const candidate = `${safeBase.slice(0, 44)}_${i}`;
+    if (!existingSet.has(candidate)) return candidate;
+  }
+  return `${safeBase.slice(0, 38)}_${Date.now().toString(36).toUpperCase().slice(-5)}`;
+}
 
 export interface ExtractedStudentProfile {
   // Identity, Passport & National ID
@@ -304,7 +347,7 @@ export interface StudentVaultSummary {
   status: "draft" | "verified";
   docCount: number;
   readiness?: VaultReadinessSummary;
-  naDocTypes?: VaultDocType[];
+  naDocTypes?: string[];
   applicationCount?: number;
   portalAccess?: PortalAccessMeta;
   updatedAt: string;
@@ -317,7 +360,8 @@ export interface StudentVaultProfileDetail {
   email?: string | null;
   phone?: string | null;
   extractedJson: ExtractedStudentProfile;
-  naDocTypes?: VaultDocType[];
+  naDocTypes?: string[];
+  customDocSlots?: CustomDocSlot[];
   applicationLogs?: ApplicationLogEntry[];
   visaMilestones?: VisaMilestones;
   timeline?: CaseTimelineEntry[];
@@ -390,7 +434,8 @@ export interface StudentPortalDashboardData {
   status: "draft" | "verified";
   updatedAt: string;
   readiness: VaultReadinessSummary;
-  naDocTypes: VaultDocType[];
+  naDocTypes: string[];
+  customDocSlots?: CustomDocSlot[];
   visaMilestones: VisaMilestones;
   followUp: FollowUpReminder | null;
   applications: StudentPortalApplicationItem[];
@@ -507,7 +552,8 @@ export const vaultApi = {
       phone?: string | null;
       status?: "draft" | "verified";
       extractedJson?: ExtractedStudentProfile;
-      naDocTypes?: VaultDocType[];
+      naDocTypes?: string[];
+      customDocSlots?: CustomDocSlot[];
       applicationLogs?: ApplicationLogEntry[];
       visaMilestones?: VisaMilestones;
       timeline?: CaseTimelineEntry[];
@@ -526,7 +572,7 @@ export const vaultApi = {
   async uploadCounselorDocuments(
     id: string,
     files: Array<{
-      docType: VaultDocType;
+      docType: string;
       fileName: string;
       mimeType: string;
       base64Data: string;
@@ -560,7 +606,7 @@ export const vaultApi = {
   async updateCounselorDocument(
     studentId: string,
     docId: string,
-    updates: { docType?: VaultDocType; fileName?: string }
+    updates: { docType?: string; fileName?: string }
   ): Promise<{ document: StudentVaultDocItem; profile: StudentVaultProfileDetail }> {
     return apiRequest<{ document: StudentVaultDocItem; profile: StudentVaultProfileDetail }>(
       `/api/admin/vault/${encodeURIComponent(studentId)}/documents/${encodeURIComponent(docId)}`,
@@ -905,7 +951,7 @@ export const vaultApi = {
   async uploadStudentPortalDocuments(
     studentToken: string,
     files: Array<{
-      docType: VaultDocType;
+      docType: string;
       fileName: string;
       mimeType: string;
       base64Data: string;
