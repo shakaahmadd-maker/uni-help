@@ -204,6 +204,36 @@ export function createCustomDocSlotId(label: string, existingIds: string[] = [])
   return `${safeBase.slice(0, 38)}_${Date.now().toString(36).toUpperCase().slice(-5)}`;
 }
 
+export function normalizeSafePortalUrl(raw?: string | null): string {
+  const trimmed = String(raw || "").trim().slice(0, 1000);
+  if (!trimmed) return "";
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  const candidate = hasExplicitScheme ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "";
+    }
+    if (!parsed.hostname || (!parsed.hostname.includes(".") && parsed.hostname !== "localhost")) {
+      return "";
+    }
+    return parsed.toString().slice(0, 1000);
+  } catch {
+    return "";
+  }
+}
+
+export function getPortalUrlDisplayHost(raw?: string | null): string {
+  const safe = normalizeSafePortalUrl(raw);
+  if (!safe) return "";
+  try {
+    const parsed = new URL(safe);
+    return parsed.hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
 export interface ExtractedStudentProfile {
   // Identity, Passport & National ID
   fullName: string;
@@ -705,8 +735,10 @@ export const vaultApi = {
     studentId: string,
     payload: {
       logIds: string[];
-      action: "status" | "delete";
+      action: "status" | "delete" | "portal";
       status?: ApplicationStatus;
+      portalUrl?: string;
+      portalType?: string;
     }
   ): Promise<StudentVaultProfileDetail> {
     return apiRequest<StudentVaultProfileDetail>(

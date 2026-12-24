@@ -206,6 +206,25 @@ export function normalizeFollowUp(raw?: any): FollowUpReminder | null {
   return { text, scheduledAt };
 }
 
+export function normalizePortalUrl(raw?: string | null): string {
+  const trimmed = String(raw || "").trim().slice(0, 1000);
+  if (!trimmed) return "";
+  const hasExplicitScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  const candidate = hasExplicitScheme ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "";
+    }
+    if (!parsed.hostname || (!parsed.hostname.includes(".") && parsed.hostname !== "localhost")) {
+      return "";
+    }
+    return parsed.toString().slice(0, 1000);
+  } catch {
+    return "";
+  }
+}
+
 export function normalizeApplicationLogEntry(entry: any): ApplicationLogEntry {
   const appliedAt =
     typeof entry?.appliedAt === "string" && entry.appliedAt.trim()
@@ -225,7 +244,7 @@ export function normalizeApplicationLogEntry(entry: any): ApplicationLogEntry {
     country: String(entry?.country || "").trim().slice(0, 80),
     intake: String(entry?.intake || "").trim().slice(0, 80),
     portalType: String(entry?.portalType || "").trim().slice(0, 80),
-    portalUrl: String(entry?.portalUrl || "").trim().slice(0, 1000),
+    portalUrl: normalizePortalUrl(entry?.portalUrl),
     forwardedDate,
     deadline: String(entry?.deadline || "").trim().slice(0, 80),
     appliedAt,

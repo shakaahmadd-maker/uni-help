@@ -18,6 +18,7 @@ import {
   normalizeCustomDocSlots,
   normalizeApplicationStatus,
   normalizeApplicationLogEntry,
+  normalizePortalUrl,
   normalizeTimelineTag,
   normalizeTimelineEntry,
   normalizeVisaMilestones,
@@ -795,8 +796,10 @@ export const vaultStore = {
     idOrStudentId: string,
     params: {
       logIds: string[];
-      action: "status" | "delete";
+      action: "status" | "delete" | "portal";
       status?: ApplicationStatus | string;
+      portalUrl?: string;
+      portalType?: string;
     },
     author?: string
   ): Promise<VaultProfileRecord | null> {
@@ -809,12 +812,34 @@ export const vaultStore = {
     const now = new Date().toISOString();
     let nextLogs = existingLogs;
     let timelineText = "";
+    let timelineStudentVisible = true;
 
     if (params.action === "delete") {
       const removedCount = existingLogs.filter((l) => idSet.has(l.id)).length;
       nextLogs = existingLogs.filter((l) => !idSet.has(l.id));
       if (removedCount > 0) {
         timelineText = `Removed ${removedCount} application${removedCount > 1 ? "s" : ""} in bulk.`;
+      }
+    } else if (params.action === "portal") {
+      const cleanPortalUrl =
+        params.portalUrl !== undefined ? normalizePortalUrl(params.portalUrl) : undefined;
+      const cleanPortalType =
+        typeof params.portalType === "string" && params.portalType.trim()
+          ? params.portalType.trim().slice(0, 80)
+          : undefined;
+      let changedCount = 0;
+      nextLogs = existingLogs.map((l) => {
+        if (!idSet.has(l.id)) return l;
+        changedCount++;
+        return normalizeApplicationLogEntry({
+          ...l,
+          ...(cleanPortalUrl !== undefined ? { portalUrl: cleanPortalUrl } : {}),
+          ...(cleanPortalType ? { portalType: cleanPortalType } : {}),
+        });
+      });
+      if (changedCount > 0) {
+        timelineStudentVisible = false;
+        timelineText = `Saved application portal${cleanPortalType ? ` (${cleanPortalType})` : ""} link for ${changedCount} selected program${changedCount > 1 ? "s" : ""}.`;
       }
     } else if (params.action === "status" && params.status) {
       const nextStatus = normalizeApplicationStatus(params.status);
@@ -838,6 +863,7 @@ export const vaultStore = {
           text: timelineText,
           createdAt: now,
           author: author || undefined,
+          studentVisible: timelineStudentVisible,
         },
         ...nextTimeline,
       ].slice(0, 200);

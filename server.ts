@@ -21,6 +21,7 @@ import {
   normalizeExtractedJson,
   normalizeApplicationStatus,
   normalizeApplicationLogEntry,
+  normalizePortalUrl,
   normalizeTimelineTag,
   normalizeTimelineEntry,
   normalizeVisaMilestones,
@@ -1298,7 +1299,9 @@ app.patch(
   (req: Request, res: Response) => {
     const id = decodeURIComponent(String(req.params.id || "")).trim();
     const logIds = Array.isArray(req.body?.logIds) ? req.body.logIds.map(String) : [];
-    const action = req.body?.action === "delete" ? "delete" : "status";
+    const rawAction = String(req.body?.action || "status");
+    const action =
+      rawAction === "delete" ? "delete" : rawAction === "portal" ? "portal" : "status";
     const db = readFallbackVaultDb();
     const target = db.profiles.find((p) => p.id === id || p.studentId === id);
     if (!target) {
@@ -1312,11 +1315,33 @@ app.patch(
     const now = new Date().toISOString();
     const counselor = (req as any).adminSession?.email || "Counselor";
     let tlText = "";
+    let tlStudentVisible = true;
 
     if (action === "delete") {
       const removed = logs.filter((l) => idSet.has(l.id)).length;
       target.applicationLogs = logs.filter((l) => !idSet.has(l.id));
       if (removed > 0) tlText = `Removed ${removed} application${removed > 1 ? "s" : ""} in bulk.`;
+    } else if (action === "portal") {
+      const cleanPortalUrl =
+        req.body?.portalUrl !== undefined ? normalizePortalUrl(String(req.body.portalUrl)) : undefined;
+      const cleanPortalType =
+        typeof req.body?.portalType === "string" && req.body.portalType.trim()
+          ? req.body.portalType.trim().slice(0, 80)
+          : undefined;
+      let changed = 0;
+      target.applicationLogs = logs.map((l) => {
+        if (!idSet.has(l.id)) return l;
+        changed++;
+        return normalizeApplicationLogEntry({
+          ...l,
+          ...(cleanPortalUrl !== undefined ? { portalUrl: cleanPortalUrl } : {}),
+          ...(cleanPortalType ? { portalType: cleanPortalType } : {}),
+        });
+      });
+      if (changed > 0) {
+        tlStudentVisible = false;
+        tlText = `Saved application portal${cleanPortalType ? ` (${cleanPortalType})` : ""} link for ${changed} selected program${changed > 1 ? "s" : ""}.`;
+      }
     } else if (req.body?.status) {
       const nextStatus = normalizeApplicationStatus(req.body.status);
       let changed = 0;
@@ -1338,6 +1363,7 @@ app.patch(
           text: tlText,
           createdAt: now,
           author: counselor,
+          studentVisible: tlStudentVisible,
         },
         ...(target.timeline || []),
       ].slice(0, 200);

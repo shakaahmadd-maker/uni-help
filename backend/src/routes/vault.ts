@@ -648,8 +648,10 @@ adminVaultRouter.patch("/:id/applications/bulk", async (req: Request, res: Respo
     const id = decodeURIComponent(String(req.params.id || "")).trim();
     const batchSchema = z.object({
       logIds: z.array(z.string().min(1)).min(1).max(200),
-      action: z.enum(["status", "delete"]),
+      action: z.enum(["status", "delete", "portal"]),
       status: z.enum(ALL_ACCEPTED_APP_STATUSES).optional(),
+      portalUrl: z.string().max(1000).optional(),
+      portalType: z.string().max(80).optional(),
     });
     const parsed = batchSchema.safeParse(req.body);
     if (!parsed.success) {

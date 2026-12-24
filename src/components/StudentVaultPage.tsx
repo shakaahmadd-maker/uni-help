@@ -44,6 +44,7 @@ import {
   Globe,
   ArrowUpDown,
   PackageCheck,
+  Link2,
 } from "lucide-react";
 import {
   vaultApi,
@@ -66,6 +67,8 @@ import {
   resolveFileMimeType,
   getVaultDocTypeLabel,
   createCustomDocSlotId,
+  normalizeSafePortalUrl,
+  getPortalUrlDisplayHost,
 } from "../api/vault";
 import { authApi } from "../api/auth";
 import { getAuthToken, setAuthToken } from "../api/client";
@@ -204,6 +207,7 @@ const INTAKE_OPTIONS = [
 const PORTAL_TYPE_OPTIONS = [
   "Uni-Assist",
   "Direct Portal",
+  "Campus France",
   "Universitaly",
   "UCAS",
   "DreamApply",
@@ -211,6 +215,18 @@ const PORTAL_TYPE_OPTIONS = [
   "Embassy / Visa",
   "Scholarship Portal",
 ] as const;
+
+const PORTAL_URL_PRESETS: Array<{ label: string; portalType: string; url: string }> = [
+  { label: "Uni-Assist", portalType: "Uni-Assist", url: "https://my.uni-assist.de/" },
+  {
+    label: "Campus France",
+    portalType: "Campus France",
+    url: "https://pastel.diplomatie.gouv.fr/etudesenfrance/",
+  },
+  { label: "Universitaly", portalType: "Universitaly", url: "https://www.universitaly.it/" },
+  { label: "UCAS", portalType: "UCAS", url: "https://www.ucas.com/" },
+  { label: "Studyinfo", portalType: "Studyinfo", url: "https://opintopolku.fi/konfo/en/" },
+];
 
 const STATUS_SELECT_STYLES: Record<ApplicationStatus, string> = {
   Draft: "bg-slate-100 text-slate-700 border-slate-300",
@@ -711,8 +727,14 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const [sortByDeadline, setSortByDeadline] = useState<boolean>(false);
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
   const [batchStatusValue, setBatchStatusValue] = useState<ApplicationStatus>("Forwarded");
+  const [showBulkPortalBar, setShowBulkPortalBar] = useState(false);
+  const [bulkPortalUrl, setBulkPortalUrl] = useState("");
+  const [bulkPortalType, setBulkPortalType] = useState("");
   const [runningBatchApp, setRunningBatchApp] = useState(false);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [editingPortalRowId, setEditingPortalRowId] = useState<string | null>(null);
+  const [inlinePortalUrl, setInlinePortalUrl] = useState("");
+  const [savingInlinePortal, setSavingInlinePortal] = useState(false);
   const [updatingAppId, setUpdatingAppId] = useState<string | null>(null);
   const [confirmDeleteAppId, setConfirmDeleteAppId] = useState<string | null>(null);
   const [savingMilestones, setSavingMilestones] = useState(false);
@@ -992,7 +1014,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         return false;
       }
       if (q) {
-        const hay = `${a.university || ""} ${a.program || ""} ${a.portalType || ""} ${a.intake || ""} ${a.notes || ""}`.toLowerCase();
+        const hay = `${a.university || ""} ${a.program || ""} ${a.portalType || ""} ${a.portalUrl || ""} ${a.intake || ""} ${a.notes || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1131,6 +1153,12 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     setEditingDocId(null);
     setConfirmDeleteAppId(null);
     setConfirmDeleteDocId(null);
+    setSelectedAppIds([]);
+    setShowBulkPortalBar(false);
+    setBulkPortalUrl("");
+    setBulkPortalType("");
+    setEditingPortalRowId(null);
+    setInlinePortalUrl("");
     onNavigate(`/admin/students/${encodeURIComponent(targetStudentId)}/vault`);
     loadStudentDetail(targetStudentId);
   };
@@ -1217,6 +1245,15 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const handleSubmitNewApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeProfile || !appUni.trim()) return;
+    const rawPortalUrl = appPortalUrl.trim();
+    const normalizedPortalUrl = rawPortalUrl ? normalizeSafePortalUrl(rawPortalUrl) : "";
+    if (rawPortalUrl && !normalizedPortalUrl) {
+      pushToast(
+        "Please enter a valid portal URL (e.g., https://my.uni-assist.de or uni.edu/apply).",
+        "error"
+      );
+      return;
+    }
     setSavingApp(true);
     try {
       const payload = {
@@ -1227,7 +1264,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         portalType: appPortalType,
         deadline: appDeadline.trim(),
         status: appStatus,
-        portalUrl: appPortalUrl.trim(),
+        portalUrl: normalizedPortalUrl,
         notes: appNotes.trim(),
       };
       const updated = editingAppId
@@ -1259,11 +1296,47 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     }
   };
 
+  const startEditingRowPortal = (app: ApplicationLogEntry) => {
+    setEditingPortalRowId(app.id);
+    setInlinePortalUrl(app.portalUrl || "");
+  };
+
+  const handleSaveInlinePortalLink = async (appId: string) => {
+    if (!activeProfile) return;
+    const raw = inlinePortalUrl.trim();
+    const normalized = raw ? normalizeSafePortalUrl(raw) : "";
+    if (raw && !normalized) {
+      pushToast(
+        "Please enter a valid http(s) portal URL (e.g., my.uni-assist.de).",
+        "error"
+      );
+      return;
+    }
+    setSavingInlinePortal(true);
+    try {
+      const updated = await vaultApi.updateApplicationLog(activeProfile.studentId, appId, {
+        portalUrl: normalized,
+      });
+      syncProfileState(updated);
+      setEditingPortalRowId(null);
+      setInlinePortalUrl("");
+      pushToast(normalized ? "Application portal link saved." : "Portal link cleared.", "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Could not save portal link.", "error");
+    } finally {
+      setSavingInlinePortal(false);
+    }
+  };
+
   const toggleSelectApp = (id: string) => {
     setConfirmBatchDelete(false);
-    setSelectedAppIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
+    setSelectedAppIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
+      if (next.length === 0) {
+        setShowBulkPortalBar(false);
+      }
+      return next;
+    });
   };
 
   const toggleSelectAllFilteredApps = () => {
@@ -1272,7 +1345,11 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     const allSelected =
       filteredIds.length > 0 && filteredIds.every((id) => selectedAppIds.includes(id));
     if (allSelected) {
-      setSelectedAppIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+      setSelectedAppIds((prev) => {
+        const next = prev.filter((id) => !filteredIds.includes(id));
+        if (next.length === 0) setShowBulkPortalBar(false);
+        return next;
+      });
     } else {
       setSelectedAppIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
     }
@@ -1290,12 +1367,53 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       syncProfileState(updated);
       const count = selectedAppIds.length;
       setSelectedAppIds([]);
+      setShowBulkPortalBar(false);
       pushToast(
         `Updated ${count} application${count > 1 ? "s" : ""} to ${batchStatusValue}.`,
         "success"
       );
     } catch (err: any) {
       pushToast(err?.message || "Bulk status update failed.", "error");
+    } finally {
+      setRunningBatchApp(false);
+    }
+  };
+
+  const handleBatchApplyPortal = async () => {
+    if (!activeProfile || selectedAppIds.length === 0) return;
+    const rawUrl = bulkPortalUrl.trim();
+    const normalizedUrl = rawUrl ? normalizeSafePortalUrl(rawUrl) : "";
+    if (rawUrl && !normalizedUrl) {
+      pushToast(
+        "Please enter a valid http(s) portal URL (e.g., my.uni-assist.de).",
+        "error"
+      );
+      return;
+    }
+    if (!normalizedUrl && !bulkPortalType) {
+      pushToast("Enter a portal link or choose a portal type to save.", "error");
+      return;
+    }
+    setRunningBatchApp(true);
+    try {
+      const updated = await vaultApi.batchUpdateApplicationLogs(activeProfile.studentId, {
+        logIds: selectedAppIds,
+        action: "portal",
+        portalUrl: normalizedUrl || undefined,
+        portalType: bulkPortalType || undefined,
+      });
+      syncProfileState(updated);
+      const count = selectedAppIds.length;
+      setSelectedAppIds([]);
+      setShowBulkPortalBar(false);
+      setBulkPortalUrl("");
+      setBulkPortalType("");
+      pushToast(
+        `Saved portal link for ${count} selected program${count > 1 ? "s" : ""}.`,
+        "success"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Could not save portal link for selected programs.", "error");
     } finally {
       setRunningBatchApp(false);
     }
@@ -1313,6 +1431,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       const count = selectedAppIds.length;
       setSelectedAppIds([]);
       setConfirmBatchDelete(false);
+      setShowBulkPortalBar(false);
       pushToast(`Removed ${count} application${count > 1 ? "s" : ""} from tracker.`, "info");
     } catch (err: any) {
       pushToast(err?.message || "Bulk delete failed.", "error");
@@ -2865,76 +2984,161 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
 
                       {/* Bulk Selection Action Bar */}
                       {selectedAppIds.length > 0 && (
-                        <div className="rounded-xl bg-[#1E3A8A] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-                          <div className="text-xs font-semibold">
-                            <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-[#FACC15] text-[#172554] font-bold mr-2 tabular-nums">
-                              {selectedAppIds.length}
-                            </span>
-                            application{selectedAppIds.length > 1 ? "s" : ""} selected
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              aria-label="Bulk target status"
-                              value={batchStatusValue}
-                              onChange={(e) =>
-                                setBatchStatusValue(e.target.value as ApplicationStatus)
-                              }
-                              className="text-xs rounded-lg bg-white text-slate-900 font-semibold px-2.5 py-1.5 outline-none"
-                            >
-                              {APPLICATION_STATUSES.map((st) => (
-                                <option key={st} value={st}>
-                                  {st}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={runningBatchApp}
-                              onClick={handleBatchApplyStatus}
-                              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
-                            >
-                              {runningBatchApp ? "Updating..." : "Apply Status"}
-                            </button>
-                            {confirmBatchDelete ? (
-                              <div className="inline-flex items-center gap-1.5">
+                        <div className="rounded-xl bg-[#1E3A8A] text-white px-4 py-3 space-y-3 shadow-sm">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="text-xs font-semibold">
+                              <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full bg-[#FACC15] text-[#172554] font-bold mr-2 tabular-nums">
+                                {selectedAppIds.length}
+                              </span>
+                              selected program{selectedAppIds.length > 1 ? "s" : ""}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={runningBatchApp}
+                                onClick={() => setShowBulkPortalBar((v) => !v)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                  showBulkPortalBar
+                                    ? "bg-[#FACC15] text-[#172554]"
+                                    : "bg-white/15 hover:bg-white/25 text-white border border-white/25"
+                                }`}
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                Save Portal Link
+                              </button>
+                              <select
+                                aria-label="Bulk target status"
+                                value={batchStatusValue}
+                                onChange={(e) =>
+                                  setBatchStatusValue(e.target.value as ApplicationStatus)
+                                }
+                                className="text-xs rounded-lg bg-white text-slate-900 font-semibold px-2.5 py-1.5 outline-none"
+                              >
+                                {APPLICATION_STATUSES.map((st) => (
+                                  <option key={st} value={st}>
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={runningBatchApp}
+                                onClick={handleBatchApplyStatus}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                              >
+                                {runningBatchApp ? "Updating..." : "Apply Status"}
+                              </button>
+                              {confirmBatchDelete ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={runningBatchApp}
+                                    onClick={handleBatchDeleteApps}
+                                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                                  >
+                                    Confirm Delete ({selectedAppIds.length})
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmBatchDelete(false)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
                                 <button
                                   type="button"
                                   disabled={runningBatchApp}
-                                  onClick={handleBatchDeleteApps}
-                                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                                  onClick={() => setConfirmBatchDelete(true)}
+                                  className="px-3 py-1.5 rounded-lg bg-rose-500/90 hover:bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  Confirm Delete ({selectedAppIds.length})
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Delete
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedAppIds([]);
+                                  setConfirmBatchDelete(false);
+                                  setShowBulkPortalBar(false);
+                                }}
+                                className="px-2 py-1.5 text-xs text-blue-200 hover:text-white cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+
+                          {showBulkPortalBar && (
+                            <div className="pt-2.5 border-t border-white/15 space-y-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <select
+                                  aria-label="Bulk portal type"
+                                  value={bulkPortalType}
+                                  onChange={(e) => setBulkPortalType(e.target.value)}
+                                  className="text-xs rounded-lg bg-white text-slate-900 font-semibold px-2.5 py-1.5 outline-none"
+                                >
+                                  <option value="">Keep current portal type</option>
+                                  {PORTAL_TYPE_OPTIONS.map((pt) => (
+                                    <option key={pt} value={pt}>
+                                      {pt}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="text"
+                                  value={bulkPortalUrl}
+                                  onChange={(e) => setBulkPortalUrl(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      handleBatchApplyPortal();
+                                    }
+                                  }}
+                                  placeholder="Paste application portal link (e.g., https://my.uni-assist.de or university portal URL)..."
+                                  className="flex-1 min-w-[240px] text-xs rounded-lg bg-white text-slate-900 placeholder:text-slate-400 px-3 py-1.5 outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={runningBatchApp}
+                                  onClick={handleBatchApplyPortal}
+                                  className="px-3.5 py-1.5 rounded-lg bg-[#FACC15] hover:bg-amber-300 disabled:opacity-50 text-[#172554] text-xs font-bold transition cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  {runningBatchApp ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                  Save Portal to Selected
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmBatchDelete(false)}
+                                  onClick={() => setShowBulkPortalBar(false)}
                                   className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer"
                                 >
                                   Cancel
                                 </button>
                               </div>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={runningBatchApp}
-                                onClick={() => setConfirmBatchDelete(true)}
-                                className="px-3 py-1.5 rounded-lg bg-rose-500/90 hover:bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                Delete
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedAppIds([]);
-                                setConfirmBatchDelete(false);
-                              }}
-                              className="px-2 py-1.5 text-xs text-blue-200 hover:text-white cursor-pointer"
-                            >
-                              Clear
-                            </button>
-                          </div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span className="text-blue-200 font-medium mr-1">Quick portals:</span>
+                                {PORTAL_URL_PRESETS.map((preset) => (
+                                  <button
+                                    key={preset.label}
+                                    type="button"
+                                    onClick={() => {
+                                      setBulkPortalType(preset.portalType);
+                                      setBulkPortalUrl(preset.url);
+                                    }}
+                                    className="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-blue-50 font-medium transition cursor-pointer"
+                                  >
+                                    {preset.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -2958,7 +3162,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                 </th>
                                 <th className="px-3 py-3">University & Program</th>
                                 <th className="px-3 py-3">Country</th>
-                                <th className="px-3 py-3">Intake & Portal</th>
+                                <th className="px-3 py-3">Intake & Portal Link</th>
                                 <th className="px-3 py-3">Forwarded / Deadline</th>
                                 <th className="px-3 py-3">Application Status</th>
                                 <th className="px-4 py-3 text-right">Quick Actions</th>
@@ -3006,6 +3210,8 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                     STATUS_SELECT_STYLES.Draft;
                                   const isSelected = selectedAppIds.includes(app.id);
                                   const urgency = getDeadlineUrgency(app.deadline, app.status);
+                                  const safePortalUrl = normalizeSafePortalUrl(app.portalUrl);
+                                  const isEditingPortal = editingPortalRowId === app.id;
                                   return (
                                     <tr
                                       key={app.id}
@@ -3046,13 +3252,90 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                         </span>
                                       </td>
 
-                                      <td className="px-3 py-3.5 whitespace-nowrap">
-                                        <div className="font-semibold text-slate-800">
+                                      <td className="px-3 py-3.5 min-w-[205px]">
+                                        <div className="font-semibold text-slate-800 whitespace-nowrap">
                                           {app.intake || "—"}
                                         </div>
-                                        <div className="text-[11px] text-slate-500 mt-0.5">
+                                        <div className="text-[11px] text-slate-500 mt-0.5 whitespace-nowrap">
                                           {app.portalType || "Direct Portal"}
                                         </div>
+                                        {isEditingPortal ? (
+                                          <div className="mt-1.5 flex items-center gap-1">
+                                            <input
+                                              type="text"
+                                              autoFocus
+                                              value={inlinePortalUrl}
+                                              onChange={(e) => setInlinePortalUrl(e.target.value)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === "Enter") {
+                                                  e.preventDefault();
+                                                  handleSaveInlinePortalLink(app.id);
+                                                } else if (e.key === "Escape") {
+                                                  setEditingPortalRowId(null);
+                                                  setInlinePortalUrl("");
+                                                }
+                                              }}
+                                              placeholder="https://portal-link..."
+                                              className="w-40 px-2 py-1 rounded-md border border-[#1D4ED8] bg-white text-[11px] text-slate-900 outline-none"
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={savingInlinePortal}
+                                              onClick={() => handleSaveInlinePortalLink(app.id)}
+                                              title="Save portal link"
+                                              className="p-1 rounded-md bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white disabled:opacity-50 cursor-pointer"
+                                            >
+                                              {savingInlinePortal ? (
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                              ) : (
+                                                <Check className="w-3 h-3" />
+                                              )}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingPortalRowId(null);
+                                                setInlinePortalUrl("");
+                                              }}
+                                              title="Cancel"
+                                              className="p-1 rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                                            >
+                                              <X className="w-3 h-3" />
+                                            </button>
+                                          </div>
+                                        ) : safePortalUrl ? (
+                                          <div className="mt-1.5 inline-flex items-center gap-1 max-w-[210px]">
+                                            <a
+                                              href={safePortalUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              title={safePortalUrl}
+                                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:text-[#1E3A8A] hover:underline truncate"
+                                            >
+                                              <ExternalLink className="w-3 h-3 shrink-0" />
+                                              <span className="truncate">
+                                                {getPortalUrlDisplayHost(safePortalUrl)}
+                                              </span>
+                                            </a>
+                                            <button
+                                              type="button"
+                                              title="Edit portal link"
+                                              onClick={() => startEditingRowPortal(app)}
+                                              className="p-0.5 rounded text-slate-400 hover:text-[#1E3A8A] hover:bg-blue-50 transition cursor-pointer shrink-0"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => startEditingRowPortal(app)}
+                                            className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-slate-300 hover:border-[#1E3A8A] text-[11px] font-medium text-slate-600 hover:text-[#1E3A8A] hover:bg-blue-50/50 transition cursor-pointer"
+                                          >
+                                            <Link2 className="w-3 h-3" />
+                                            Add Portal Link
+                                          </button>
+                                        )}
                                       </td>
 
                                       <td className="px-3 py-3.5 whitespace-nowrap tabular-nums">
@@ -3137,17 +3420,28 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                             >
                                               <FolderOpen className="w-3.5 h-3.5" />
                                             </button>
-                                            {app.portalUrl && (
-                                              <button
-                                                type="button"
-                                                title="Copy Portal URL"
-                                                onClick={() =>
-                                                  copyToClipboard(app.portalUrl, "Portal URL")
-                                                }
-                                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition cursor-pointer"
-                                              >
-                                                <Copy className="w-3.5 h-3.5" />
-                                              </button>
+                                            {safePortalUrl && (
+                                              <>
+                                                <a
+                                                  href={safePortalUrl}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  title={`Open Portal (${safePortalUrl})`}
+                                                  className="p-1.5 rounded-lg text-[#1D4ED8] hover:text-[#1E3A8A] hover:bg-blue-50 transition cursor-pointer"
+                                                >
+                                                  <ExternalLink className="w-3.5 h-3.5" />
+                                                </a>
+                                                <button
+                                                  type="button"
+                                                  title="Copy Portal URL"
+                                                  onClick={() =>
+                                                    copyToClipboard(safePortalUrl, "Portal URL")
+                                                  }
+                                                  className="p-1.5 rounded-lg text-slate-500 hover:text-[#1E3A8A] hover:bg-blue-50 transition cursor-pointer"
+                                                >
+                                                  <Copy className="w-3.5 h-3.5" />
+                                                </button>
+                                              </>
                                             )}
                                             <button
                                               type="button"
@@ -4613,7 +4907,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     onChange={(e) => setAppPortalType(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none"
                   >
-                    {!PORTAL_TYPE_OPTIONS.includes(appPortalType) && appPortalType && (
+                    {!PORTAL_TYPE_OPTIONS.includes(appPortalType as any) && appPortalType && (
                       <option value={appPortalType}>{appPortalType}</option>
                     )}
                     {PORTAL_TYPE_OPTIONS.map((pt) => (
@@ -4623,20 +4917,6 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Deadline *</label>
-                  <input
-                    required
-                    type="text"
-                    value={appDeadline}
-                    onChange={(e) => setAppDeadline(e.target.value)}
-                    placeholder="e.g., 2026-05-31 or Jan 31, 2027"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
                     {editingAppId ? "Status" : "Initial Status"}
@@ -4653,18 +4933,62 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Portal URL (Optional)
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                    <Link2 className="w-3.5 h-3.5 text-[#1E3A8A]" />
+                    Application Portal Link (URL)
                   </label>
-                  <input
-                    type="url"
-                    value={appPortalUrl}
-                    onChange={(e) => setAppPortalUrl(e.target.value)}
-                    placeholder="https://my.uni-assist.de/..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
-                  />
+                  {normalizeSafePortalUrl(appPortalUrl) && (
+                    <a
+                      href={normalizeSafePortalUrl(appPortalUrl)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:underline"
+                    >
+                      Test Link
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
+                <input
+                  type="text"
+                  value={appPortalUrl}
+                  onChange={(e) => setAppPortalUrl(e.target.value)}
+                  placeholder="https://my.uni-assist.de/... or direct university portal URL"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                />
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400">Quick fill:</span>
+                  {PORTAL_URL_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setAppPortalType(preset.portalType);
+                        setAppPortalUrl(preset.url);
+                      }}
+                      className="px-2 py-0.5 rounded-md border border-slate-200 hover:border-[#1E3A8A] bg-slate-50 hover:bg-blue-50 text-[11px] font-medium text-slate-600 hover:text-[#1E3A8A] transition cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Deadline (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={appDeadline}
+                  onChange={(e) => setAppDeadline(e.target.value)}
+                  placeholder="e.g., 2026-05-31 or Jan 31, 2027"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-[#1D4ED8] outline-none"
+                />
               </div>
 
               <div>
