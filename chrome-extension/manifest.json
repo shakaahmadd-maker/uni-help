@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "UniHelp AutoFill AI & Document Vault",
-  "version": "2.0.5",
+  "version": "2.1.0",
   "description": "Autofill university admissions, scholarship, and visa portals from Uni Help Consultants Student Document Vault with Gemini AI.",
   "permissions": ["activeTab", "scripting", "sidePanel", "storage", "contextMenus"],
   "host_permissions": [

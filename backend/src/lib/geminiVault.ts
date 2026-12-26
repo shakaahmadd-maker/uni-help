@@ -2,9 +2,11 @@ import { GoogleGenAI } from "@google/genai";
 import {
   ExtractedStudentProfile,
   ExtractedTranscriptData,
+  DocumentOcrRecord,
   EMPTY_EXTRACTED_PROFILE,
   normalizeExtractedJson,
   normalizeTranscriptData,
+  normalizeDocumentOcrRecords,
   mergeTranscriptData,
 } from "./vaultTypes.js";
 
@@ -372,6 +374,7 @@ export interface FormFieldDescriptor {
   isEssay?: boolean;
   surroundingText?: string;
   isCustomSelect?: boolean;
+  formatHint?: string;
 }
 
 export interface FileInputDescriptor {
@@ -381,6 +384,7 @@ export interface FileInputDescriptor {
   id?: string;
   accept?: string;
   required?: boolean;
+  isModalUploadTrigger?: boolean;
   surroundingText?: string;
 }
 
@@ -656,12 +660,63 @@ export function formatTranscriptForGeminiPrompt(
   return sections.join("\n\n");
 }
 
+/**
+ * Formats all saved per-document OCR texts (Passport, Matric SSC, Inter HSSC,
+ * Degree Certificate, IELTS, CV, LORs, Experience Letters, SOP, and Custom Placeholders)
+ * so Gemini can reference authoritative facts from ANY scanned student document
+ * during form autofill, portal question answering, and SOP drafting.
+ */
+export function formatDocumentOcrForGeminiPrompt(
+  records?: Record<string, DocumentOcrRecord> | null
+): string {
+  const normalized = normalizeDocumentOcrRecords(records);
+  const allEntries = Object.values(normalized);
+  if (allEntries.length === 0) return "";
+
+  const priorityRank = (docType: string): number => {
+    const t = String(docType || "").toUpperCase();
+    if (t === "PASSPORT") return 1;
+    if (t === "IELTS") return 2;
+    if (t === "DEGREE") return 3;
+    if (t === "INTER_HSSC") return 4;
+    if (t === "MATRIC_SSC") return 5;
+    if (t === "TRANSCRIPT") return 6;
+    if (t === "CV") return 7;
+    if (t === "LOR") return 8;
+    if (t === "EXPERIENCE_LETTER") return 9;
+    if (t === "SOP") return 10;
+    return 11;
+  };
+
+  const sorted = [...allEntries].sort((a, b) => priorityRank(a.docType) - priorityRank(b.docType));
+  const MAX_TOTAL_CHARS = 28_000;
+  const perDocCap = Math.max(1600, Math.min(5000, Math.floor(MAX_TOTAL_CHARS / sorted.length)));
+
+  const blocks: string[] = [];
+  let totalUsed = 0;
+
+  for (const rec of sorted) {
+    if (totalUsed >= MAX_TOTAL_CHARS) break;
+    const remaining = MAX_TOTAL_CHARS - totalUsed;
+    const limit = Math.min(perDocCap, remaining);
+    const snippet = rec.text.trim().slice(0, limit);
+    if (!snippet) continue;
+    const label = rec.slotLabel ? `${rec.slotLabel} (${rec.docType})` : rec.docType;
+    const block = `--- [${label}] File: ${rec.fileName} ---\n${snippet}`;
+    blocks.push(block);
+    totalUsed += block.length;
+  }
+
+  return blocks.join("\n\n");
+}
+
 export async function mapFormWithGemini(params: {
   pageUrl: string;
   pageTitle?: string;
   programHeading?: string;
   extractedJson: ExtractedStudentProfile;
   transcriptData?: ExtractedTranscriptData | null;
+  documentOcrRecords?: Record<string, DocumentOcrRecord> | null;
   documents: Array<{
     id: string;
     docType: string;
@@ -675,8 +730,9 @@ export async function mapFormWithGemini(params: {
   const ai = getGeminiClient();
   const model = getModelName();
   const transcriptBlock = formatTranscriptForGeminiPrompt(params.transcriptData);
+  const ocrDocsBlock = formatDocumentOcrForGeminiPrompt(params.documentOcrRecords);
 
-  const prompt = `You are mapping a student's verified 48-field Europass/admissions profile, full Saved Academic Transcript (including course-by-course grades/credits & OCR scan text), and vault documents onto an external international university, scholarship, or embassy/Schengen visa web form (such as uni-assist, Universitaly, DreamApply, Studyinfo.fi, UCAS, Erasmus Mundus, or visa portals).
+  const prompt = `You are mapping a student's verified 48-field Europass/admissions profile, full Saved Academic Transcript (including course-by-course grades/credits & OCR scan text), all OCR-Read Vault Documents (Passport, Matric SSC, Inter HSSC, Degree, IELTS, LORs, Experience Letters, Custom Docs), and vault file list onto an external international university, scholarship, or embassy/Schengen visa web form (such as KIT/CAS Campus, HISinOne, uni-assist, Universitaly, DreamApply, Studyinfo.fi, UCAS, Erasmus Mundus, or visa portals).
 
 Page Context:
 - Page URL: ${params.pageUrl}
@@ -685,7 +741,7 @@ Page Context:
 
 Student Profile JSON:
 ${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
-${transcriptBlock ? `\nSaved Academic Transcript (Authoritative for CGPA, Grading Scale, Credits/ECTS, Courses & Subject Grades):\n${transcriptBlock}\n` : ""}
+${transcriptBlock ? `\nSaved Academic Transcript (Authoritative for CGPA, Grading Scale, Credits/ECTS, Courses & Subject Grades):\n${transcriptBlock}\n` : ""}${ocrDocsBlock ? `\nOCR-Read Student Vault Documents (Authoritative raw text read from Passport, Matric SSC, Inter HSSC, Degree, IELTS, LORs, Experience Letters & Custom Placeholders — USE these facts whenever a portal asks for passport issue date/authority, HZB/high-school board/date/marks, degree award date/serial/HEC attestation, IELTS TRF number/test date/sub-scores, referee names/titles/emails, APS/MOI details, etc.):\n${ocrDocsBlock}\n` : ""}
 Available Student Vault Documents:
 ${JSON.stringify(params.documents)}
 
@@ -698,11 +754,16 @@ ${JSON.stringify(params.fileInputs)}
 Strict Mapping & Writing Rules:
 1. MULTI-LANGUAGE PORTAL SUPPORT: Understand German (Vorname, Nachname, Geburtsdatum, Staatsangehörigkeit, Straße, Postleitzahl, Motivationsschreiben, Lebenslauf, Hochschulzugangsberechtigung), Italian (Nome, Cognome, Data di nascita, Cittadinanza, Laurea, Codice Fiscale), French (Prénom, Nom, Date de naissance, Nationalité, Lettre de motivation), Spanish, and English labels seamlessly. Set "detectedLanguage" to the portal's primary ISO code (e.g. "de", "it", "fr", "en"). When the portal is non-English, include a short "englishLabel" or "englishTranslation" so counselors can verify quickly.
 2. STRUCTURED FIELDS -> fieldMappings (Instant Fill):
-   - For hard factual identity fields (passport number, national ID, exact dates, exact grades/test scores, street address), ONLY include entries when present in the Student Profile JSON or Saved Academic Transcript. Never invent or hallucinate missing IDs, scores, or dates.
-   - ACADEMIC TRANSCRIPT & MODULE/ECTS FIELDS: When the Saved Academic Transcript is provided, USE IT actively to fill:
+   - For hard factual identity fields (passport number, issue/expiry date, issuing authority, national ID, exact dates, exact grades/marks/test scores, IELTS TRF number, referee contact info, street address), ONLY include entries when present in the Student Profile JSON, Saved Academic Transcript, or OCR-Read Student Vault Documents. Never invent or hallucinate missing IDs, scores, or dates.
+   - ACADEMIC TRANSCRIPT & OCR-READ VAULT DOCUMENTS: Actively consult BOTH the Saved Academic Transcript AND the OCR-Read Student Vault Documents to fill:
      * CGPA, overall percentage, maximum possible grade (Nmax), minimum passing grade (Nmin), grading scale description, German Bavarian converted grade, total credits/credit hours, medium of instruction, student registration/roll number, and study/graduation dates.
      * Subject / Module / Prerequisite Credit tables (e.g., German/EU Master's portals asking for completed Mathematics, Computer Science, Engineering, Lab, or Thesis courses, course codes, credit hours/ECTS, and grades): match exact courses, credits, and grades strictly from the Saved Academic Transcript!
+     * High School / HZB / Matric & Inter details (school/college name, board, completion date, marks/percentage), Passport issuing country/authority/issue date, IELTS TRF number/test date/listening-reading-writing-speaking bands, Referee names/titles/institutions/emails from LORs, and any custom document details (APS, MOI, CNIC, etc.).
    - When a field has "options" (select, custom-select, radio-group, or checkbox-group), ALWAYS choose the closest exact matching option string from "options" (including translated values like "Männlich" for Male on German forms or "Maschio" on Italian forms).
+   - LOOKUP PICKERS & POPUP SEARCH FIELDS (type="lookup-picker" or type="custom-select" without preloaded options — common on KIT / CAS Campus, HISinOne, SAP, DevExpress, PrimeFaces): Return the clean, concise searchable entity name (e.g. "Pakistan", "Germany", "Master", "Computer Science") so the extension can open the dropdown/popup, search, and select the matching option automatically.
+   - GERMAN ENTERPRISE PORTALS (KIT / CAS Campus / HISinOne / TUMonline / RWTHonline / uni-assist):
+     * Understand German admissions fields accurately: "Hochschulzugangsberechtigung" / "HZB" (High School / Inter HSSC qualification date, country, and grade), "Abschlussart" (e.g. "Master an Universitäten" or "Bachelor an Universitäten" based on targetDegree), "Fachsemester" (default "1" unless transferring), "Bewerbungssemester" (target semester), "Prüfungsanspruch verloren" / "Endgültig nicht bestanden" -> "Nein" / "No" (confidence="medium"), "Staatsangehörigkeit" (nationality), "Geburtsort" (placeOfBirth), "Geburtsland" (country of birth), "Anschrift / Straße / PLZ / Ort" (address, postalCode, city).
+     * Respect "formatHint" strictly: if formatHint is "DD.MM.YYYY" (or German text date input), output DD.MM.YYYY (e.g. "14.05.2001"); if formatHint is "GERMAN_DECIMAL_COMMA", output comma decimal (e.g. "1,8"); if type="date", ALWAYS output YYYY-MM-DD.
    - CIVILITY / SALUTATION / TITLE / GENDER (radio-group or select): Map student "gender" directly to the portal's civility/salutation option (e.g. Male -> "Mr" / "Monsieur" / "Herr" / "Signor"; Female -> "Mrs" / "Ms" / "Madame" / "Frau" / "Signora") with confidence="high".
    - SPLIT DATE DROPDOWNS (Day / Month / Year): When Date of Birth or Passport Expiry is split into separate Day, Month, and Year selects, ALWAYS fill ALL THREE selects using the exact option string from each select's "options" (for example Day -> "5" or "05", Month -> "October", Year -> "2003").
    - COUNTRY OF BIRTH: If "placeOfBirth" includes a country (e.g. "Swat, Pakistan"), extract the country name ("Pakistan") for "Country of birth" dropdowns (and match the exact country option in "options"). If "placeOfBirth" only lists a city, use "country" or "nationality" country name if unambiguous.
@@ -962,6 +1023,7 @@ const ANSWER_QUESTION_SCHEMA = {
 export async function answerPortalQuestionWithGemini(params: {
   extractedJson: ExtractedStudentProfile;
   transcriptData?: ExtractedTranscriptData | null;
+  documentOcrRecords?: Record<string, DocumentOcrRecord> | null;
   fullName: string;
   questionLabel: string;
   surroundingText?: string;
@@ -977,6 +1039,7 @@ export async function answerPortalQuestionWithGemini(params: {
   const model = getModelName();
   const mode: AnswerQuestionMode = params.mode || "default";
   const transcriptBlock = formatTranscriptForGeminiPrompt(params.transcriptData);
+  const ocrDocsBlock = formatDocumentOcrForGeminiPrompt(params.documentOcrRecords);
 
   const modeDirectives: Record<AnswerQuestionMode, string> = {
     default:
@@ -999,7 +1062,7 @@ export async function answerPortalQuestionWithGemini(params: {
         )} characters or fewer so it never overflows the portal box).`
       : "Keep length concise and appropriate to the portal prompt (typically 80–220 words for standard portal essay boxes, or 1–3 crisp sentences for short-answer boxes).";
 
-  const prompt = `Write or refine a response for a single international admissions, scholarship, or visa portal question using ONLY verified details from the student's profile and Saved Academic Transcript.
+  const prompt = `Write or refine a response for a single international admissions, scholarship, or visa portal question using ONLY verified details from the student's profile, Saved Academic Transcript, and OCR-Read Student Vault Documents.
 
 Portal Context:
 - Page URL: ${params.pageUrl || "(not provided)"}
@@ -1014,9 +1077,9 @@ ${params.customInstruction ? `- Additional Counselor Note: ${params.customInstru
 
 Verified Student Profile JSON (${params.fullName || params.extractedJson.fullName || "Applicant"}):
 ${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
-${transcriptBlock ? `\nSaved Academic Transcript (Full Courses, Credits/ECTS, Grades, Grading Scale & OCR Text):\n${transcriptBlock}\n` : ""}
+${transcriptBlock ? `\nSaved Academic Transcript (Full Courses, Credits/ECTS, Grades, Grading Scale & OCR Text):\n${transcriptBlock}\n` : ""}${ocrDocsBlock ? `\nOCR-Read Student Vault Documents (Passport, Matric/Inter, Degree, IELTS, LORs, Experience Letters & Custom Docs):\n${ocrDocsBlock}\n` : ""}
 Rules:
-1. Ground every fact (degrees, university, CGPA, grading scale, exact course titles/codes/credits/grades from the Saved Academic Transcript, thesisTitle, publications, workExperience, awards, certifications, volunteering, language scores, skills) strictly in the Student Profile JSON and Saved Academic Transcript. Never invent fictional grades, courses, employers, or papers.
+1. Ground every fact (degrees, university, CGPA, grading scale, exact course titles/codes/credits/grades from the Saved Academic Transcript, LOR/Experience/IELTS/Passport/Custom document details from OCR-Read Vault Documents, thesisTitle, publications, workExperience, awards, certifications, volunteering, language scores, skills) strictly in the provided records. Never invent fictional grades, courses, employers, or papers.
 2. When the portal asks about prerequisite modules, subject credits/ECTS, specific course grades, or grading scale / German Bavarian conversion, cite the exact matching courses, credit hours, and grades directly from the Saved Academic Transcript.
 3. If the question is in German, Italian, French, or another foreign language, include an English translation in "englishTranslation" and write the answer in English unless the prompt explicitly instructs replying in that local language.
 4. Return clean plain text ready to paste directly into a web form input (no markdown headings or bullet asterisks unless appropriate).`;
@@ -1094,6 +1157,7 @@ const DRAFT_SOP_SCHEMA = {
 export async function draftSopWithGemini(params: {
   extractedJson: ExtractedStudentProfile;
   transcriptData?: ExtractedTranscriptData | null;
+  documentOcrRecords?: Record<string, DocumentOcrRecord> | null;
   fullName: string;
   universityName?: string;
   programName?: string;
@@ -1106,6 +1170,7 @@ export async function draftSopWithGemini(params: {
   const ai = getGeminiClient();
   const model = getModelName();
   const transcriptBlock = formatTranscriptForGeminiPrompt(params.transcriptData);
+  const ocrDocsBlock = formatDocumentOcrForGeminiPrompt(params.documentOcrRecords);
 
   const prompt = `Draft a tailored, authentic Statement of Purpose / Letter of Motivation for an international university applicant being advised by Uni Help Consultants.
 
@@ -1120,10 +1185,10 @@ Target Application Context:
 
 Student Verified Profile JSON:
 ${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
-${transcriptBlock ? `\nSaved Academic Transcript (Full Courses, Credits, Grades & Grading Scale):\n${transcriptBlock}\n` : ""}
+${transcriptBlock ? `\nSaved Academic Transcript (Full Courses, Credits, Grades & Grading Scale):\n${transcriptBlock}\n` : ""}${ocrDocsBlock ? `\nOCR-Read Student Vault Documents (LORs, Experience Letters, Degree, IELTS, Custom Docs):\n${ocrDocsBlock}\n` : ""}
 Drafting Guidelines:
 1. Write 450–650 words in crisp, formal academic prose (first person, ready for counselor and student review).
-2. Ground all academic credentials (mastersDegree, bachelorDegree, bachelorUniversity, cgpa, thesisTitle, mainSubjects, graduationYear, highSchool, matricSsc), relevant high-performing coursework/subjects/credits from the Saved Academic Transcript, publications, honoursAndAwards, certifications, conferencesAndSeminars, volunteering, skills, English/language scores, and workExperience strictly in the provided Student Profile JSON and Saved Academic Transcript. Never invent fictional employers, courses, publications, or grades.
+2. Ground all academic credentials (mastersDegree, bachelorDegree, bachelorUniversity, cgpa, thesisTitle, mainSubjects, graduationYear, highSchool, matricSsc), relevant high-performing coursework/subjects/credits from the Saved Academic Transcript, details from OCR-Read Vault Documents (recommendation highlights, employment projects, honors, certificates), publications, honoursAndAwards, certifications, conferencesAndSeminars, volunteering, skills, English/language scores, and workExperience strictly in the provided records. Never invent fictional employers, courses, publications, or grades.
 3. Where specific university modules or research labs should be confirmed by the student before final submission, insert a clear bracketed placeholder like [Insert specific faculty/course interest] rather than fabricating facts.
 4. Structure cleanly: Opening motivation & fit for target program -> Academic background, relevant completed coursework from transcript, thesis & research/publications -> Practical experience, awards & certifications -> Why this specific university & country -> Post-graduation career vision & closing.
 5. Sign off with the student's fullName (${params.fullName || params.extractedJson.fullName || "Applicant"}).`;

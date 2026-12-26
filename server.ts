@@ -14,6 +14,7 @@ import {
   FollowUpReminder,
   VisaMilestones,
   ExtractedTranscriptData,
+  DocumentOcrRecord,
   ExtensionTokenRecord,
   ExtensionReleaseRecord,
   MAX_EXTENSION_ZIP_BYTES,
@@ -30,6 +31,8 @@ import {
   normalizeTranscriptData,
   mergeTranscriptData,
   applyTranscriptToProfileFields,
+  normalizeDocumentOcrRecords,
+  mergeDocumentOcrRecords,
   sanitizeFileName,
   computeCoreReadiness,
   getVaultFileSizeBytes,
@@ -326,6 +329,7 @@ function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
     : [];
   const followUp = normalizeFollowUp(profile.followUp);
   const transcriptData = normalizeTranscriptData(profile.transcriptData);
+  const documentOcrRecords = normalizeDocumentOcrRecords(profile.documentOcrRecords);
 
   return sanitizeProfileForClient({
     ...profile,
@@ -337,6 +341,7 @@ function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
     timeline,
     followUp,
     transcriptData,
+    documentOcrRecords,
     readiness: computeCoreReadiness(docs, naDocTypes, customDocSlots),
     portalAccess: {
       hasPin: Boolean(profile.portalPinHash),
@@ -359,6 +364,7 @@ function upsertLocalProfile(params: {
   timeline?: CaseTimelineEntry[];
   followUp?: FollowUpReminder | null;
   transcriptData?: ExtractedTranscriptData | null;
+  documentOcrRecords?: Record<string, DocumentOcrRecord>;
   status?: "draft" | "verified";
 }): VaultProfileRecord {
   const db = readFallbackVaultDb();
@@ -411,6 +417,10 @@ function upsertLocalProfile(params: {
         params.transcriptData !== undefined
           ? normalizeTranscriptData(params.transcriptData)
           : normalizeTranscriptData(cur.transcriptData),
+      documentOcrRecords:
+        params.documentOcrRecords !== undefined
+          ? normalizeDocumentOcrRecords(params.documentOcrRecords)
+          : normalizeDocumentOcrRecords(cur.documentOcrRecords),
       status: params.status || cur.status,
       updatedAt: now,
     };
@@ -439,6 +449,7 @@ function upsertLocalProfile(params: {
       .filter((t): t is CaseTimelineEntry => Boolean(t)),
     followUp: normalizeFollowUp(params.followUp),
     transcriptData: normalizeTranscriptData(params.transcriptData),
+    documentOcrRecords: normalizeDocumentOcrRecords(params.documentOcrRecords),
     status: params.status === "verified" ? "verified" : "draft",
     updatedAt: now,
     documents: [],
@@ -1923,13 +1934,26 @@ app.post(
       }
 
       const ocrDocs = rawDocs
-        .filter((d: any) => d && typeof d.text === "string" && d.text.trim().length >= 15)
-        .slice(0, 12)
+        .filter((d: any) => d && typeof d.text === "string" && d.text.trim().length >= 10)
+        .slice(0, 25)
         .map((d: any) => ({
-          docId: typeof d.docId === "string" ? d.docId.slice(0, 80) : undefined,
-          docType: String(d.docType || "TRANSCRIPT").slice(0, 60),
-          fileName: String(d.fileName || "scanned-document").slice(0, 180),
+          docId: typeof d.docId === "string" ? d.docId.slice(0, 100) : undefined,
+          docType: String(d.docType || "OTHER").slice(0, 60),
+          slotLabel: typeof d.slotLabel === "string" ? d.slotLabel.slice(0, 120) : undefined,
+          fileName: String(d.fileName || "scanned-document").slice(0, 200),
           mimeType: typeof d.mimeType === "string" ? d.mimeType.slice(0, 100) : undefined,
+          pagesProcessed:
+            typeof d.pagesProcessed === "number" && Number.isFinite(d.pagesProcessed)
+              ? d.pagesProcessed
+              : undefined,
+          avgConfidence:
+            typeof d.avgConfidence === "number" && Number.isFinite(d.avgConfidence)
+              ? d.avgConfidence
+              : undefined,
+          engine:
+            d.engine === "pdf-text" || d.engine === "gemini" || d.engine === "local-ocr"
+              ? (d.engine as "local-ocr" | "pdf-text" | "gemini")
+              : ("local-ocr" as const),
           text: String(d.text || "").slice(0, 120_000),
         }));
 
@@ -1944,6 +1968,24 @@ app.post(
         });
       }
 
+      const scannedNow = new Date().toISOString();
+      const mergedOcrRecords = mergeDocumentOcrRecords(
+        profile.documentOcrRecords,
+        ocrDocs
+          .filter((d: any) => Boolean(d.docId))
+          .map((d: any) => ({
+            docId: String(d.docId),
+            docType: d.docType,
+            slotLabel: d.slotLabel,
+            fileName: d.fileName,
+            text: d.text,
+            pagesProcessed: d.pagesProcessed,
+            avgConfidence: d.avgConfidence,
+            engine: d.engine,
+            scannedAt: scannedNow,
+          }))
+      );
+
       const result = ingestOcrDocumentTexts(ocrDocs, profile.extractedJson, {
         overwrite,
         mode,
@@ -1957,6 +1999,7 @@ app.post(
         phone: result.extractedProfile.phone || profile.phone,
         extractedJson: result.extractedProfile,
         transcriptData: result.transcriptData,
+        documentOcrRecords: mergedOcrRecords,
         status: profile.status,
       });
 
@@ -1965,6 +2008,8 @@ app.post(
         data: {
           profile: updated,
           documentsProcessed: result.documentsProcessed,
+          ocrSavedCount: ocrDocs.filter((d: any) => Boolean(d.docId)).length,
+          totalOcrDocsSaved: Object.keys(updated.documentOcrRecords || {}).length,
           fieldsExtracted: result.fieldsExtracted,
           fieldsUpdated: result.fieldsUpdated,
           transcriptExtracted: result.transcriptExtracted,
@@ -2789,6 +2834,7 @@ extRouter.post("/map-form", requireExtensionBearer, async (req: Request, res: Re
       programHeading: typeof programHeading === "string" ? programHeading.slice(0, 500) : undefined,
       extractedJson: enriched.extractedJson,
       transcriptData: enriched.transcriptData || null,
+      documentOcrRecords: enriched.documentOcrRecords || {},
       documents: enriched.documents.map((d) => ({
         id: d.id,
         docType: d.docType,
@@ -2841,6 +2887,7 @@ extRouter.post("/answer-question", requireExtensionBearer, async (req: Request, 
     const result = await answerPortalQuestionWithGemini({
       extractedJson: enriched.extractedJson,
       transcriptData: enriched.transcriptData || null,
+      documentOcrRecords: enriched.documentOcrRecords || {},
       fullName: enriched.fullName,
       questionLabel: String(questionLabel).slice(0, 600),
       surroundingText: typeof surroundingText === "string" ? surroundingText.slice(0, 1000) : undefined,
@@ -3005,6 +3052,7 @@ extRouter.post("/draft-sop", requireExtensionBearer, async (req: Request, res: R
     const draft = await draftSopWithGemini({
       extractedJson: enriched.extractedJson,
       transcriptData: enriched.transcriptData || null,
+      documentOcrRecords: enriched.documentOcrRecords || {},
       fullName: enriched.fullName,
       universityName: typeof universityName === "string" ? universityName.slice(0, 240) : undefined,
       programName: typeof programName === "string" ? programName.slice(0, 240) : undefined,

@@ -438,6 +438,87 @@ export function applyTranscriptToProfileFields(
   return next;
 }
 
+export interface DocumentOcrRecord {
+  docId: string;
+  docType: string;
+  slotLabel?: string;
+  fileName: string;
+  text: string;
+  pagesProcessed?: number;
+  avgConfidence?: number;
+  engine?: "local-ocr" | "pdf-text" | "gemini";
+  scannedAt: string;
+}
+
+export function normalizeDocumentOcrRecords(
+  raw: any
+): Record<string, DocumentOcrRecord> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, DocumentOcrRecord> = {};
+  const entries = Object.entries(raw).slice(0, 40);
+  for (const [key, val] of entries) {
+    if (!val || typeof val !== "object") continue;
+    const item = val as any;
+    const docId = String(item.docId || key || "").trim().slice(0, 100);
+    const text = String(item.text || "").trim().slice(0, 28_000);
+    if (!docId || text.length < 10) continue;
+    const rawEngine = String(item.engine || "").trim();
+    const engine: DocumentOcrRecord["engine"] =
+      rawEngine === "pdf-text" || rawEngine === "gemini" || rawEngine === "local-ocr"
+        ? rawEngine
+        : "local-ocr";
+    out[docId] = {
+      docId,
+      docType: normalizeDocType(item.docType || "OTHER"),
+      ...(typeof item.slotLabel === "string" && item.slotLabel.trim()
+        ? { slotLabel: item.slotLabel.trim().slice(0, 120) }
+        : {}),
+      fileName: String(item.fileName || "document").trim().slice(0, 200),
+      text,
+      ...(typeof item.pagesProcessed === "number" && Number.isFinite(item.pagesProcessed)
+        ? { pagesProcessed: Math.max(1, Math.min(100, Math.round(item.pagesProcessed))) }
+        : {}),
+      ...(typeof item.avgConfidence === "number" && Number.isFinite(item.avgConfidence)
+        ? { avgConfidence: Math.max(0, Math.min(100, Math.round(item.avgConfidence))) }
+        : {}),
+      engine,
+      scannedAt:
+        typeof item.scannedAt === "string" && item.scannedAt.trim()
+          ? item.scannedAt.trim()
+          : new Date().toISOString(),
+    };
+  }
+  return out;
+}
+
+export function mergeDocumentOcrRecords(
+  existing: Record<string, DocumentOcrRecord> | undefined | null,
+  incoming: DocumentOcrRecord[]
+): Record<string, DocumentOcrRecord> {
+  const base = normalizeDocumentOcrRecords(existing);
+  for (const rec of incoming || []) {
+    const cleanId = String(rec.docId || "").trim().slice(0, 100);
+    const cleanText = String(rec.text || "").trim().slice(0, 28_000);
+    if (!cleanId || cleanText.length < 10) continue;
+    base[cleanId] = {
+      docId: cleanId,
+      docType: normalizeDocType(rec.docType || "OTHER"),
+      ...(rec.slotLabel ? { slotLabel: String(rec.slotLabel).trim().slice(0, 120) } : {}),
+      fileName: String(rec.fileName || "document").trim().slice(0, 200),
+      text: cleanText,
+      ...(typeof rec.pagesProcessed === "number" && Number.isFinite(rec.pagesProcessed)
+        ? { pagesProcessed: Math.max(1, Math.min(100, Math.round(rec.pagesProcessed))) }
+        : {}),
+      ...(typeof rec.avgConfidence === "number" && Number.isFinite(rec.avgConfidence)
+        ? { avgConfidence: Math.max(0, Math.min(100, Math.round(rec.avgConfidence))) }
+        : {}),
+      engine: rec.engine || "local-ocr",
+      scannedAt: rec.scannedAt || new Date().toISOString(),
+    };
+  }
+  return normalizeDocumentOcrRecords(base);
+}
+
 export interface VaultWorkspaceMeta {
   naDocTypes: string[];
   customDocSlots: CustomDocSlot[];
@@ -446,6 +527,7 @@ export interface VaultWorkspaceMeta {
   timeline: CaseTimelineEntry[];
   followUp: FollowUpReminder | null;
   transcriptData?: ExtractedTranscriptData | null;
+  documentOcrRecords?: Record<string, DocumentOcrRecord>;
   portalPinHash?: string | null;
   portalPinUpdatedAt?: string | null;
   portalLocked?: boolean;
@@ -793,6 +875,7 @@ export interface VaultProfileRecord {
   timeline?: CaseTimelineEntry[];
   followUp?: FollowUpReminder | null;
   transcriptData?: ExtractedTranscriptData | null;
+  documentOcrRecords?: Record<string, DocumentOcrRecord>;
   readiness?: VaultReadinessSummary;
   portalAccess?: PortalAccessMeta;
   portalPinHash?: string | null;
@@ -1043,6 +1126,7 @@ export function extractWorkspaceMeta(rawExtractedJson: any): VaultWorkspaceMeta 
     timeline,
     followUp: normalizeFollowUp(meta.followUp),
     transcriptData: normalizeTranscriptData(meta.transcriptData),
+    documentOcrRecords: normalizeDocumentOcrRecords(meta.documentOcrRecords),
     portalPinHash:
       typeof meta.portalPinHash === "string" && meta.portalPinHash.trim()
         ? meta.portalPinHash.trim()
@@ -1072,6 +1156,7 @@ export function attachWorkspaceMetaToJson(
         .slice(0, 200),
       followUp: normalizeFollowUp(meta.followUp),
       transcriptData: normalizeTranscriptData(meta.transcriptData),
+      documentOcrRecords: normalizeDocumentOcrRecords(meta.documentOcrRecords),
       portalPinHash: meta.portalPinHash || null,
       portalPinUpdatedAt: meta.portalPinUpdatedAt || null,
       portalLocked: Boolean(meta.portalLocked),

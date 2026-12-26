@@ -63,6 +63,7 @@ import {
   VisaMilestones,
   ExtractedStudentProfile,
   ExtractedTranscriptData,
+  DocumentOcrRecord,
   DocumentReadMode,
   EMPTY_EXTRACTED_PROFILE,
   StudentVaultProfileDetail,
@@ -826,6 +827,8 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const [extractingGemini, setExtractingGemini] = useState(false);
   const [localOcrRunning, setLocalOcrRunning] = useState(false);
   const [localOcrProgress, setLocalOcrProgress] = useState<OcrProgressUpdate | null>(null);
+  const [ocrScanningSlotId, setOcrScanningSlotId] = useState<string | null>(null);
+  const [viewingOcrRecord, setViewingOcrRecord] = useState<DocumentOcrRecord | null>(null);
   const ocrAbortRef = useRef<AbortController | null>(null);
   const [showReadMenu, setShowReadMenu] = useState(false);
   const [savingTranscript, setSavingTranscript] = useState(false);
@@ -2129,8 +2132,12 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         documents: validOutputs.map((o) => ({
           docId: o.docId,
           docType: o.docType,
+          slotLabel: getVaultDocTypeLabel(o.docType, activeProfile.customDocSlots),
           fileName: o.fileName,
           mimeType: o.mimeType,
+          pagesProcessed: o.pagesProcessed,
+          avgConfidence: o.avgConfidence,
+          engine: o.ocrPagesCount > 0 ? ("local-ocr" as const) : ("pdf-text" as const),
           text: o.text,
         })),
       });
@@ -2151,7 +2158,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
           })`
         : "";
       pushToast(
-        `Built-in OCR Engine read ${totalPages} page${totalPages === 1 ? "" : "s"} (${avgConf}% confidence)${coursesNote}.`,
+        `Built-in OCR Engine read ${totalPages} page${totalPages === 1 ? "" : "s"} (${avgConf}% confidence)${coursesNote} and saved for Gemini AI.`,
         "success"
       );
     } catch (err: any) {
@@ -2164,7 +2171,165 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       ocrAbortRef.current = null;
       setLocalOcrRunning(false);
       setLocalOcrProgress(null);
+      setOcrScanningSlotId(null);
     }
+  };
+
+  const handleOcrReadDocuments = async (
+    targetDocs: StudentVaultDocItem[],
+    options: {
+      slotId: string;
+      slotLabel?: string;
+      forceOcr?: boolean;
+    }
+  ) => {
+    if (!activeProfile || localOcrRunning) return;
+
+    const eligible = targetDocs.filter(
+      (d) => isOcrEligibleDocument(d) && (d.fileSizeBytes === undefined || d.fileSizeBytes > 0)
+    );
+    if (eligible.length === 0) {
+      pushToast(
+        "This document is not an OCR-supported PDF/image (or needs a fresh re-upload).",
+        "info"
+      );
+      return;
+    }
+
+    const abortController = new AbortController();
+    ocrAbortRef.current = abortController;
+    setLocalOcrRunning(true);
+    setOcrScanningSlotId(options.slotId);
+    setLocalOcrProgress({
+      stage: "initializing",
+      fileName: eligible[0].fileName,
+      currentFileIndex: 1,
+      totalFiles: eligible.length,
+      currentPage: 1,
+      totalPages: 1,
+      pageProgress: 5,
+      overallPercent: 5,
+      detail: `Loading ${eligible.length === 1 ? eligible[0].fileName : `${eligible.length} documents`} for OCR Auto-Reader...`,
+    });
+
+    try {
+      const ocrInputs: OcrDocumentInput[] = [];
+      for (const doc of eligible) {
+        if (abortController.signal.aborted) {
+          throw new DOMException("OCR scan cancelled", "AbortError");
+        }
+        try {
+          const { blob, contentType } = await vaultApi.fetchCounselorDocumentBlob(doc.id);
+          ocrInputs.push({
+            docId: doc.id,
+            docType: doc.docType,
+            fileName: doc.fileName,
+            mimeType: doc.mimeType || contentType,
+            blob,
+          });
+        } catch (dlErr) {
+          console.warn(`[DocOCR] Could not download ${doc.fileName}:`, dlErr);
+        }
+      }
+
+      if (ocrInputs.length === 0) {
+        pushToast("Could not download the document file(s) for OCR reading.", "error");
+        return;
+      }
+
+      const ocrOutputs = await runLocalDocumentOcrBatch(ocrInputs, {
+        forceOcr: Boolean(options.forceOcr),
+        maxPagesPerPdf: 8,
+        signal: abortController.signal,
+        onProgress: (update) => setLocalOcrProgress(update),
+      });
+
+      const validOutputs = ocrOutputs.filter((o) => o.text && o.text.trim().length >= 10);
+      if (validOutputs.length === 0) {
+        pushToast(
+          "No readable text was detected in this scan. Try Re-OCR or upload a clearer scan.",
+          "error"
+        );
+        return;
+      }
+
+      const ingested = await vaultApi.ingestOcrTexts(activeProfile.studentId, {
+        mode: "document",
+        overwrite: false,
+        documents: validOutputs.map((o) => ({
+          docId: o.docId,
+          docType: o.docType,
+          slotLabel:
+            options.slotLabel && eligible.length === 1
+              ? options.slotLabel
+              : getVaultDocTypeLabel(o.docType, activeProfile.customDocSlots),
+          fileName: o.fileName,
+          mimeType: o.mimeType,
+          pagesProcessed: o.pagesProcessed,
+          avgConfidence: o.avgConfidence,
+          engine: o.ocrPagesCount > 0 ? ("local-ocr" as const) : ("pdf-text" as const),
+          text: o.text,
+        })),
+      });
+
+      syncProfileState(ingested.profile);
+
+      // Refresh viewer modal if currently open on one of the re-scanned docs
+      if (viewingOcrRecord && ingested.profile.documentOcrRecords?.[viewingOcrRecord.docId]) {
+        setViewingOcrRecord(ingested.profile.documentOcrRecords[viewingOcrRecord.docId]);
+      }
+
+      const totalPages = validOutputs.reduce((acc, o) => acc + o.pagesProcessed, 0);
+      const avgConf = Math.round(
+        validOutputs.reduce((acc, o) => acc + o.avgConfidence, 0) / validOutputs.length
+      );
+      const labelPrefix =
+        options.slotLabel && options.slotId !== "__ALL__"
+          ? `${options.slotLabel}`
+          : `${validOutputs.length} document${validOutputs.length === 1 ? "" : "s"}`;
+      const fieldsNote =
+        ingested.fieldsUpdated.length > 0
+          ? ` · Updated ${ingested.fieldsUpdated.length} profile field${
+              ingested.fieldsUpdated.length === 1 ? "" : "s"
+            }`
+          : "";
+      const transcriptNote = ingested.transcriptExtracted
+        ? ` · Transcript (${ingested.transcriptCoursesCount || 0} courses)`
+        : "";
+      pushToast(
+        `OCR saved for ${labelPrefix} (${totalPages} page${totalPages === 1 ? "" : "s"}, ${avgConf}% confidence)${fieldsNote}${transcriptNote} — ready for Gemini AI.`,
+        "success"
+      );
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        pushToast("OCR reading cancelled.", "info");
+      } else {
+        pushToast(err?.message || "OCR reading failed.", "error");
+      }
+    } finally {
+      ocrAbortRef.current = null;
+      setLocalOcrRunning(false);
+      setLocalOcrProgress(null);
+      setOcrScanningSlotId(null);
+    }
+  };
+
+  const handleOcrReadAllApplicationDocs = async () => {
+    if (!activeProfile || localOcrRunning) return;
+    const savedMap = activeProfile.documentOcrRecords || {};
+    const eligibleAll = (activeProfile.documents || []).filter(
+      (d) => isOcrEligibleDocument(d) && (d.fileSizeBytes === undefined || d.fileSizeBytes > 0)
+    );
+    if (eligibleAll.length === 0) {
+      pushToast("Upload at least one PDF or image document first to run OCR.", "info");
+      return;
+    }
+    const unread = eligibleAll.filter((d) => !savedMap[d.id]);
+    const targets = unread.length > 0 ? unread : eligibleAll;
+    await handleOcrReadDocuments(targets.slice(0, 20), {
+      slotId: "__ALL__",
+      forceOcr: unread.length === 0,
+    });
   };
 
   const handleQuickReadCV = async (
@@ -3045,7 +3210,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                 </div>
                 <div>
                   <h4 className="text-xs font-bold text-slate-800">AutoFill Chrome Extension</h4>
-                  <p className="text-[11px] text-slate-500">v2.0.5 · Download & sync with portal</p>
+                  <p className="text-[11px] text-slate-500">v2.1.0 · Download & sync with portal</p>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -4361,7 +4526,38 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                             mapped for university portals, Student Portal, and AutoFill.
                           </p>
                         </div>
-                        <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          {(() => {
+                            const ocrMap = activeProfile.documentOcrRecords || {};
+                            const eligibleDocs = (activeProfile.documents || []).filter(
+                              (d) =>
+                                isOcrEligibleDocument(d) &&
+                                (d.fileSizeBytes === undefined || d.fileSizeBytes > 0)
+                            );
+                            const savedCount = eligibleDocs.filter((d) => Boolean(ocrMap[d.id])).length;
+                            const unreadCount = eligibleDocs.length - savedCount;
+                            if (eligibleDocs.length === 0) return null;
+                            return (
+                              <button
+                                type="button"
+                                disabled={localOcrRunning}
+                                onClick={handleOcrReadAllApplicationDocs}
+                                title="Read uploaded PDFs & scanned images with the built-in OCR Auto-Reader so Gemini AI can use every document when filling applications"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100/90 text-indigo-800 text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                {localOcrRunning && ocrScanningSlotId === "__ALL__" ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <ScanText className="w-3.5 h-3.5" />
+                                )}
+                                {localOcrRunning && ocrScanningSlotId === "__ALL__"
+                                  ? `OCR Reading ${localOcrProgress?.overallPercent ?? 0}%...`
+                                  : unreadCount > 0
+                                  ? `Read All Docs OCR (${unreadCount} left)`
+                                  : `Re-OCR All (${savedCount}/${eligibleDocs.length})`}
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() => {
@@ -4402,6 +4598,44 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           </div>
                         </div>
                       </div>
+
+                      {/* Live Built-in OCR Progress Banner */}
+                      {localOcrRunning && localOcrProgress && (
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 space-y-2">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Loader2 className="w-4 h-4 text-indigo-700 animate-spin shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-indigo-950 truncate">
+                                  OCR Auto-Reader ({localOcrProgress.currentFileIndex}/{localOcrProgress.totalFiles}):{" "}
+                                  {localOcrProgress.fileName}
+                                </p>
+                                <p className="text-[11px] text-indigo-700 truncate">
+                                  {localOcrProgress.detail}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-xs font-bold text-indigo-900 tabular-nums">
+                                {localOcrProgress.overallPercent}%
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleCancelLocalOcr}
+                                className="px-2.5 py-1 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-100 text-indigo-800 text-[11px] font-semibold transition cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                          <div className="w-full h-1.5 bg-indigo-200/80 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-indigo-600 rounded-full transition-all duration-200"
+                              style={{ width: `${Math.max(4, localOcrProgress.overallPercent)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
 
                       {(() => {
                         const brokenLegacyDocs = (activeProfile.documents || []).filter(
@@ -4500,6 +4734,22 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           const isReady = slotDocs.length > 0;
                           const isDragTarget = dragOverSlot === slot;
                           const isBusy = slotUploading === slot;
+                          const ocrRecordsMap = activeProfile.documentOcrRecords || {};
+                          const slotOcrEligibleDocs = slotDocs.filter(
+                            (d) =>
+                              isOcrEligibleDocument(d) &&
+                              (d.fileSizeBytes === undefined || d.fileSizeBytes > 0)
+                          );
+                          const savedSlotOcrRecord =
+                            slotDocs.map((d) => ocrRecordsMap[d.id]).find(Boolean) || null;
+                          const isThisSlotScanning =
+                            localOcrRunning &&
+                            (ocrScanningSlotId === slot ||
+                              (ocrScanningSlotId === "__ALL__" &&
+                                Boolean(
+                                  localOcrProgress?.fileName &&
+                                    slotDocs.some((d) => d.fileName === localOcrProgress.fileName)
+                                )));
 
                           return (
                             <div
@@ -4585,6 +4835,17 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                 </div>
 
                                 <div className="flex items-center gap-1 shrink-0">
+                                  {isReady && savedSlotOcrRecord && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setViewingOcrRecord(savedSlotOcrRecord)}
+                                      title="OCR text saved for Gemini AI AutoFill & Applications — click to view or copy"
+                                      className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200 transition cursor-pointer"
+                                    >
+                                      <ScanText className="w-2.5 h-2.5" />
+                                      OCR Saved
+                                    </button>
+                                  )}
                                   <span
                                     className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
                                       isReady
@@ -4664,6 +4925,40 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                     </>
                                   ) : (
                                     <>
+                                      {isReady && slotOcrEligibleDocs.length > 0 && (
+                                        <button
+                                          type="button"
+                                          disabled={localOcrRunning}
+                                          onClick={() =>
+                                            handleOcrReadDocuments(slotOcrEligibleDocs, {
+                                              slotId: slot,
+                                              slotLabel: slotItem.label,
+                                              forceOcr: Boolean(savedSlotOcrRecord),
+                                            })
+                                          }
+                                          title={
+                                            savedSlotOcrRecord
+                                              ? `Re-read ${slotItem.label} with OCR Auto-Reader (updates text saved for Gemini AI)`
+                                              : `Read ${slotItem.label} with OCR Auto-Reader so Gemini AI can use it for applications`
+                                          }
+                                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 ${
+                                            savedSlotOcrRecord
+                                              ? "border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 text-indigo-700"
+                                              : "border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800"
+                                          }`}
+                                        >
+                                          {isThisSlotScanning ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : (
+                                            <ScanText className="w-3 h-3" />
+                                          )}
+                                          {isThisSlotScanning
+                                            ? `${localOcrProgress?.overallPercent ?? 0}%`
+                                            : savedSlotOcrRecord
+                                            ? "Re-OCR"
+                                            : "OCR Read"}
+                                        </button>
+                                      )}
                                       {isReady && (
                                         <button
                                           type="button"
@@ -4898,29 +5193,56 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           </div>
                         ) : (
                           <div className="space-y-2">
-                            {applicationDocs.map((doc) => (
-                              <DocumentRow
-                                key={doc.id}
-                                doc={doc}
-                                customDocSlots={activeProfile.customDocSlots}
-                                isEditing={editingDocId === doc.id}
-                                editingName={editingDocName}
-                                editingType={editingDocType}
-                                savingEdit={savingDocEdit}
-                                confirmDelete={confirmDeleteDocId === doc.id}
-                                deleting={deletingDocId === doc.id}
-                                onEditNameChange={setEditingDocName}
-                                onEditTypeChange={setEditingDocType}
-                                onStartEdit={() => handleStartEditDoc(doc)}
-                                onCancelEdit={() => setEditingDocId(null)}
-                                onSaveEdit={() => handleSaveDocEdit(doc.id)}
-                                onPreview={() => handlePreviewDoc(doc)}
-                                onDownload={() => handleDownloadDoc(doc)}
-                                onRequestDelete={() => setConfirmDeleteDocId(doc.id)}
-                                onCancelDelete={() => setConfirmDeleteDocId(null)}
-                                onConfirmDelete={() => handleDeleteDoc(doc.id)}
-                              />
-                            ))}
+                            {applicationDocs.map((doc) => {
+                              const docOcr = activeProfile.documentOcrRecords?.[doc.id] || null;
+                              const canOcr =
+                                isOcrEligibleDocument(doc) &&
+                                (doc.fileSizeBytes === undefined || doc.fileSizeBytes > 0);
+                              const rowScanning =
+                                localOcrRunning &&
+                                (ocrScanningSlotId === `doc:${doc.id}` ||
+                                  (ocrScanningSlotId === "__ALL__" &&
+                                    localOcrProgress?.fileName === doc.fileName));
+                              return (
+                                <DocumentRow
+                                  key={doc.id}
+                                  doc={doc}
+                                  customDocSlots={activeProfile.customDocSlots}
+                                  ocrRecord={docOcr}
+                                  canOcr={canOcr}
+                                  ocrScanning={rowScanning}
+                                  ocrDisabled={localOcrRunning}
+                                  ocrPercent={localOcrProgress?.overallPercent}
+                                  isEditing={editingDocId === doc.id}
+                                  editingName={editingDocName}
+                                  editingType={editingDocType}
+                                  savingEdit={savingDocEdit}
+                                  confirmDelete={confirmDeleteDocId === doc.id}
+                                  deleting={deletingDocId === doc.id}
+                                  onEditNameChange={setEditingDocName}
+                                  onEditTypeChange={setEditingDocType}
+                                  onStartEdit={() => handleStartEditDoc(doc)}
+                                  onCancelEdit={() => setEditingDocId(null)}
+                                  onSaveEdit={() => handleSaveDocEdit(doc.id)}
+                                  onOcrRead={() =>
+                                    handleOcrReadDocuments([doc], {
+                                      slotId: `doc:${doc.id}`,
+                                      slotLabel: getVaultDocTypeLabel(
+                                        doc.docType,
+                                        activeProfile.customDocSlots
+                                      ),
+                                      forceOcr: Boolean(docOcr),
+                                    })
+                                  }
+                                  onViewOcr={() => docOcr && setViewingOcrRecord(docOcr)}
+                                  onPreview={() => handlePreviewDoc(doc)}
+                                  onDownload={() => handleDownloadDoc(doc)}
+                                  onRequestDelete={() => setConfirmDeleteDocId(doc.id)}
+                                  onCancelDelete={() => setConfirmDeleteDocId(null)}
+                                  onConfirmDelete={() => handleDeleteDoc(doc.id)}
+                                />
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -4939,6 +5261,43 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           offer letters, visa copies, affidavits, and sponsor records.
                         </p>
                       </div>
+
+                      {localOcrRunning && localOcrProgress && (
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 space-y-2">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Loader2 className="w-4 h-4 text-indigo-700 animate-spin shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-indigo-950 truncate">
+                                  OCR Auto-Reader ({localOcrProgress.currentFileIndex}/{localOcrProgress.totalFiles}):{" "}
+                                  {localOcrProgress.fileName}
+                                </p>
+                                <p className="text-[11px] text-indigo-700 truncate">
+                                  {localOcrProgress.detail}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-xs font-bold text-indigo-900 tabular-nums">
+                                {localOcrProgress.overallPercent}%
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleCancelLocalOcr}
+                                className="px-2.5 py-1 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-100 text-indigo-800 text-[11px] font-semibold transition cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                          <div className="w-full h-1.5 bg-indigo-200/80 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-indigo-600 rounded-full transition-all duration-200"
+                              style={{ width: `${Math.max(4, localOcrProgress.overallPercent)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
 
                       {/* Drag and Drop Zone */}
                       <div
@@ -5093,29 +5452,56 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                           </div>
                         ) : (
                           <div className="space-y-2.5">
-                            {otherDocs.map((doc) => (
-                              <DocumentRow
-                                key={doc.id}
-                                doc={doc}
-                                customDocSlots={activeProfile.customDocSlots}
-                                isEditing={editingDocId === doc.id}
-                                editingName={editingDocName}
-                                editingType={editingDocType}
-                                savingEdit={savingDocEdit}
-                                confirmDelete={confirmDeleteDocId === doc.id}
-                                deleting={deletingDocId === doc.id}
-                                onEditNameChange={setEditingDocName}
-                                onEditTypeChange={setEditingDocType}
-                                onStartEdit={() => handleStartEditDoc(doc)}
-                                onCancelEdit={() => setEditingDocId(null)}
-                                onSaveEdit={() => handleSaveDocEdit(doc.id)}
-                                onPreview={() => handlePreviewDoc(doc)}
-                                onDownload={() => handleDownloadDoc(doc)}
-                                onRequestDelete={() => setConfirmDeleteDocId(doc.id)}
-                                onCancelDelete={() => setConfirmDeleteDocId(null)}
-                                onConfirmDelete={() => handleDeleteDoc(doc.id)}
-                              />
-                            ))}
+                            {otherDocs.map((doc) => {
+                              const docOcr = activeProfile.documentOcrRecords?.[doc.id] || null;
+                              const canOcr =
+                                isOcrEligibleDocument(doc) &&
+                                (doc.fileSizeBytes === undefined || doc.fileSizeBytes > 0);
+                              const rowScanning =
+                                localOcrRunning &&
+                                (ocrScanningSlotId === `doc:${doc.id}` ||
+                                  (ocrScanningSlotId === "__ALL__" &&
+                                    localOcrProgress?.fileName === doc.fileName));
+                              return (
+                                <DocumentRow
+                                  key={doc.id}
+                                  doc={doc}
+                                  customDocSlots={activeProfile.customDocSlots}
+                                  ocrRecord={docOcr}
+                                  canOcr={canOcr}
+                                  ocrScanning={rowScanning}
+                                  ocrDisabled={localOcrRunning}
+                                  ocrPercent={localOcrProgress?.overallPercent}
+                                  isEditing={editingDocId === doc.id}
+                                  editingName={editingDocName}
+                                  editingType={editingDocType}
+                                  savingEdit={savingDocEdit}
+                                  confirmDelete={confirmDeleteDocId === doc.id}
+                                  deleting={deletingDocId === doc.id}
+                                  onEditNameChange={setEditingDocName}
+                                  onEditTypeChange={setEditingDocType}
+                                  onStartEdit={() => handleStartEditDoc(doc)}
+                                  onCancelEdit={() => setEditingDocId(null)}
+                                  onSaveEdit={() => handleSaveDocEdit(doc.id)}
+                                  onOcrRead={() =>
+                                    handleOcrReadDocuments([doc], {
+                                      slotId: `doc:${doc.id}`,
+                                      slotLabel: getVaultDocTypeLabel(
+                                        doc.docType,
+                                        activeProfile.customDocSlots
+                                      ),
+                                      forceOcr: Boolean(docOcr),
+                                    })
+                                  }
+                                  onViewOcr={() => docOcr && setViewingOcrRecord(docOcr)}
+                                  onPreview={() => handlePreviewDoc(doc)}
+                                  onDownload={() => handleDownloadDoc(doc)}
+                                  onRequestDelete={() => setConfirmDeleteDocId(doc.id)}
+                                  onCancelDelete={() => setConfirmDeleteDocId(null)}
+                                  onConfirmDelete={() => handleDeleteDoc(doc.id)}
+                                />
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -6558,6 +6944,121 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         </div>
       )}
 
+      {/* ==================== SAVED OCR TEXT VIEWER MODAL ==================== */}
+      {viewingOcrRecord && activeProfile && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-3xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/90 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <ScanText className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-slate-900 truncate">
+                      {viewingOcrRecord.slotLabel ||
+                        getVaultDocTypeLabel(
+                          viewingOcrRecord.docType,
+                          activeProfile.customDocSlots
+                        )}{" "}
+                      · OCR Text
+                    </h3>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200">
+                      <Sparkles className="w-2.5 h-2.5" />
+                      Active in Gemini AI
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                    {viewingOcrRecord.fileName}
+                    {viewingOcrRecord.pagesProcessed
+                      ? ` · ${viewingOcrRecord.pagesProcessed} page${
+                          viewingOcrRecord.pagesProcessed === 1 ? "" : "s"
+                        }`
+                      : ""}
+                    {typeof viewingOcrRecord.avgConfidence === "number"
+                      ? ` · ${Math.round(viewingOcrRecord.avgConfidence)}% confidence`
+                      : ""}
+                    {viewingOcrRecord.scannedAt
+                      ? ` · Scanned ${formatShortDate(viewingOcrRecord.scannedAt)}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingOcrRecord(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition cursor-pointer"
+                aria-label="Close OCR text viewer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3">
+              <p className="text-xs text-slate-600 bg-indigo-50/70 border border-indigo-200/80 rounded-xl px-3.5 py-2.5">
+                This extracted text is permanently saved with{" "}
+                <span className="font-semibold text-slate-900">{activeProfile.fullName}</span>&apos;s
+                vault and is automatically sent to Gemini whenever filling university portal forms,
+                answering portal questions, or drafting SOPs.
+              </p>
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-slate-800 bg-slate-50 border border-slate-200 rounded-xl p-4 max-h-[52vh] overflow-y-auto select-all">
+                {viewingOcrRecord.text}
+              </pre>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500 tabular-nums">
+                {viewingOcrRecord.text.length.toLocaleString()} characters
+              </span>
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const targetDoc = (activeProfile.documents || []).find(
+                    (d) => d.id === viewingOcrRecord.docId
+                  );
+                  if (!targetDoc || !isOcrEligibleDocument(targetDoc)) return null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={localOcrRunning}
+                      onClick={() =>
+                        handleOcrReadDocuments([targetDoc], {
+                          slotId: `doc:${targetDoc.id}`,
+                          slotLabel: viewingOcrRecord.slotLabel,
+                          forceOcr: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                    >
+                      {localOcrRunning ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ScanText className="w-3.5 h-3.5" />
+                      )}
+                      {localOcrRunning ? "Re-reading..." : "Re-run Visual OCR"}
+                    </button>
+                  );
+                })()}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(viewingOcrRecord.text);
+                      pushToast("Copied OCR text to clipboard.", "success");
+                    } catch {
+                      pushToast("Could not copy to clipboard.", "error");
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Text
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ==================== TOAST CONTAINER ==================== */}
       <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-3 sm:px-0">
         {toasts.map((t) => (
@@ -6598,11 +7099,18 @@ interface DocumentRowProps {
   savingEdit: boolean;
   confirmDelete: boolean;
   deleting: boolean;
+  ocrRecord?: DocumentOcrRecord | null;
+  canOcr?: boolean;
+  ocrScanning?: boolean;
+  ocrDisabled?: boolean;
+  ocrPercent?: number;
   onEditNameChange: (val: string) => void;
   onEditTypeChange: (val: string) => void;
   onStartEdit: () => void;
   onCancelEdit: () => void;
   onSaveEdit: () => void;
+  onOcrRead?: () => void;
+  onViewOcr?: () => void;
   onPreview: () => void;
   onDownload: () => void;
   onRequestDelete: () => void;
@@ -6613,6 +7121,11 @@ interface DocumentRowProps {
 const DocumentRow: React.FC<DocumentRowProps> = ({
   doc,
   customDocSlots,
+  ocrRecord,
+  canOcr,
+  ocrScanning,
+  ocrDisabled,
+  ocrPercent,
   isEditing,
   editingName,
   editingType,
@@ -6624,6 +7137,8 @@ const DocumentRow: React.FC<DocumentRowProps> = ({
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
+  onOcrRead,
+  onViewOcr,
   onPreview,
   onDownload,
   onRequestDelete,
@@ -6690,6 +7205,17 @@ const DocumentRow: React.FC<DocumentRowProps> = ({
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
               {typeLabel}
             </span>
+            {ocrRecord && onViewOcr && (
+              <button
+                type="button"
+                onClick={onViewOcr}
+                title="OCR text saved for Gemini AI — click to inspect or copy"
+                className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition cursor-pointer"
+              >
+                <ScanText className="w-2.5 h-2.5" />
+                OCR Saved
+              </button>
+            )}
           </div>
           <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
             {doc.fileSizeBytes ? `${formatFileSize(doc.fileSizeBytes)} · ` : ""}
@@ -6699,7 +7225,7 @@ const DocumentRow: React.FC<DocumentRowProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
         {confirmDelete ? (
           <>
             <button
@@ -6720,6 +7246,26 @@ const DocumentRow: React.FC<DocumentRowProps> = ({
           </>
         ) : (
           <>
+            {canOcr && onOcrRead && (
+              <button
+                type="button"
+                disabled={ocrDisabled}
+                onClick={onOcrRead}
+                title={
+                  ocrRecord
+                    ? "Re-read document with OCR Auto-Reader for Gemini AI"
+                    : "Read document with OCR Auto-Reader so Gemini AI can use it for applications"
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+              >
+                {ocrScanning ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ScanText className="w-3.5 h-3.5" />
+                )}
+                {ocrScanning ? `${ocrPercent ?? 0}%` : ocrRecord ? "Re-OCR" : "OCR Read"}
+              </button>
+            )}
             <button
               type="button"
               onClick={onPreview}

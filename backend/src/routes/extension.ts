@@ -248,6 +248,7 @@ const mapFormSchema = z.object({
         isEssay: z.boolean().optional(),
         surroundingText: z.string().max(500).optional(),
         isCustomSelect: z.boolean().optional(),
+        formatHint: z.string().max(100).optional(),
       })
     )
     .default([]),
@@ -260,6 +261,7 @@ const mapFormSchema = z.object({
         id: z.string().optional(),
         accept: z.string().optional(),
         required: z.boolean().optional(),
+        isModalUploadTrigger: z.boolean().optional(),
         surroundingText: z.string().max(500).optional(),
       })
     )
@@ -297,6 +299,7 @@ router.post("/map-form", requireExtensionToken, async (req: Request, res: Respon
       programHeading: parsed.data.programHeading,
       extractedJson: profile.extractedJson,
       transcriptData: profile.transcriptData || null,
+      documentOcrRecords: profile.documentOcrRecords || {},
       documents: readableDocs.map((d) => ({
         id: d.id,
         docType: d.docType,
@@ -362,6 +365,7 @@ router.post("/answer-question", requireExtensionToken, async (req: Request, res:
     const result = await answerPortalQuestionWithGemini({
       extractedJson: profile.extractedJson,
       transcriptData: profile.transcriptData || null,
+      documentOcrRecords: profile.documentOcrRecords || {},
       fullName: profile.fullName,
       questionLabel: parsed.data.questionLabel,
       surroundingText: parsed.data.surroundingText,
@@ -586,6 +590,7 @@ router.post("/draft-sop", requireExtensionToken, async (req: Request, res: Respo
     const draft = await draftSopWithGemini({
       extractedJson: profile.extractedJson,
       transcriptData: profile.transcriptData || null,
+      documentOcrRecords: profile.documentOcrRecords || {},
       fullName: profile.fullName,
       universityName: parsed.data.universityName,
       programName: parsed.data.programName,

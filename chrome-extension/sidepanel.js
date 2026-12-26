@@ -116,6 +116,7 @@
     langNotice: document.getElementById("lang-notice"),
 
     autofillAllBtn: document.getElementById("autofill-all-btn"),
+    autofillNextBtn: document.getElementById("autofill-next-btn"),
     undoAutofillBtn: document.getElementById("undo-autofill-btn"),
     toggleLogAppBtn: document.getElementById("toggle-log-app-btn"),
     protectEditedCheckbox: document.getElementById("protect-edited-checkbox"),
@@ -1412,7 +1413,7 @@
     }
   }
 
-  async function runAutoFill({ docsOnly = false }) {
+  async function runAutoFill({ docsOnly = false, advanceNext = false }) {
     if (!state.token) {
       switchTab("connect");
       showBanner("error", "Connect your counselor Bearer token or Sync Code first.");
@@ -1424,258 +1425,334 @@
     }
 
     els.autofillAllBtn.disabled = true;
+    if (els.autofillNextBtn) els.autofillNextBtn.disabled = true;
     els.attachDocsOnlyBtn.disabled = true;
     els.wizardNotice.classList.add("hidden");
 
     showBanner(
       "info",
       docsOnly
-        ? "Scanning empty file slots across page & frames..."
-        : "Scanning form fields, essays & file slots with Gemini AI..."
+        ? "Scanning empty file slots & upload buttons across page & frames..."
+        : "Scanning form fields, dropdowns, popups & file slots with Gemini AI..."
     );
 
     try {
       const tab = await getActiveTab();
-      const frameResults = await callAllFrames(tab.id, "scrapeForm", { emptyFilesOnly: docsOnly });
+      let frameResults = await callAllFrames(tab.id, "scrapeForm", { emptyFilesOnly: docsOnly });
       if (!frameResults || frameResults.length === 0) {
         throw new Error("Could not read form on this page. Reload the portal tab and try again.");
       }
 
-      const mainFrame = frameResults.find((f) => f.frameId === 0)?.result || frameResults[0].result;
-      state.lastPageContext = {
-        pageUrl: mainFrame.pageUrl || tab.url || "",
-        pageTitle: mainFrame.pageTitle || tab.title || "",
-        programHeading: frameResults
-          .map((f) => f.result.programHeading)
-          .filter(Boolean)
-          .join(" | ")
-          .slice(0, 480),
-      };
-
-      // Map uid -> frameId across all frames
-      const uidToFrameId = new Map();
-      const allFields = [];
-      const allFileInputs = [];
-      const rawSlotsByUid = new Map();
-
-      for (const fr of frameResults) {
-        for (const field of fr.result.fields || []) {
-          uidToFrameId.set(field.uid, fr.frameId);
-          allFields.push(field);
-        }
-        for (const fi of fr.result.fileInputs || []) {
-          uidToFrameId.set(fi.uid, fr.frameId);
-          allFileInputs.push({
-            uid: fi.uid,
-            label: fi.label,
-            name: fi.name,
-            id: fi.id,
-            accept: fi.accept,
-            required: fi.required,
-            surroundingText: fi.surroundingText,
-          });
-          rawSlotsByUid.set(fi.uid, {
-            uid: fi.uid,
-            frameId: fr.frameId,
-            label: fi.label || fi.name || "File Upload Slot",
-            englishLabel: "",
-            accept: fi.accept || "",
-            required: Boolean(fi.required),
-            attachedFileName: fi.currentFileName || "",
-            attachedSizeBytes: fi.currentFileSizeBytes || 0,
-            attachedMimeType: "",
-            suggestedDocType: "",
-            missingReason: "",
-          });
-        }
-      }
-
-      if (docsOnly && allFileInputs.length === 0) {
-        showBanner("success", "No empty file upload slots remain on this page.");
-        return;
-      }
-
-      const mapResp = await apiFetch("/api/extension/map-form", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          studentId: state.selectedStudentId,
-          pageUrl: state.lastPageContext.pageUrl,
-          pageTitle: state.lastPageContext.pageTitle,
-          programHeading: state.lastPageContext.programHeading,
-          fields: docsOnly ? [] : allFields,
-          fileInputs: allFileInputs,
-        }),
-      });
-      const mapped = await mapResp.json();
-
-      // Foreign-language portal notice
-      const lang = String(mapped.detectedLanguage || "en").toLowerCase().slice(0, 2);
-      state.detectedLanguage = lang;
-      if (lang && lang !== "en") {
-        const langName = LANGUAGE_NAMES[lang] || lang.toUpperCase();
-        els.langNotice.textContent = `${langName} portal detected — Gemini mapped foreign labels and added English helper text.`;
-        els.langNotice.classList.remove("hidden");
-      } else {
-        els.langNotice.classList.add("hidden");
-      }
-
-      // Download raw bytes for matched Vault files (isolate per-file errors so 1 missing legacy file never blocks others)
-      const attachmentsByFrame = new Map();
-      const matchedFileInfoByUid = new Map();
-      const failedDownloads = [];
-      for (const fm of mapped.fileMappings || []) {
-        const fId = uidToFrameId.get(fm.uid) ?? 0;
-        try {
-          const base64Data = await downloadDocumentAsBase64(fm.docId);
-          const list = attachmentsByFrame.get(fId) || [];
-          list.push({
-            uid: fm.uid,
-            fileName: fm.fileName,
-            mimeType: fm.mimeType,
-            base64Data,
-          });
-          attachmentsByFrame.set(fId, list);
-          matchedFileInfoByUid.set(fm.uid, fm);
-        } catch (dlErr) {
-          failedDownloads.push({
-            uid: fm.uid,
-            label: rawSlotsByUid.get(fm.uid)?.label || fm.fileName || "Document Upload",
-            suggestedDocType: "OTHER",
-            reason: `Vault file "${fm.fileName}" could not be read (${dlErr?.message || "re-upload in Vault"}).`,
-          });
-        }
-      }
-      if (failedDownloads.length > 0) {
-        mapped.missingDocs = [...(mapped.missingDocs || []), ...failedDownloads];
-      }
-
-      // Group fieldMappings and missingDocs per frameId
-      const fieldsByFrame = new Map();
+      // If page is in Read-Only view mode (0 fields) with an Edit / Bearbeiten button, unlock it automatically!
       if (!docsOnly) {
-        for (const fm of mapped.fieldMappings || []) {
-          const fId = uidToFrameId.get(fm.uid) ?? 0;
-          const list = fieldsByFrame.get(fId) || [];
-          list.push(fm);
-          fieldsByFrame.set(fId, list);
+        const initialFieldTotal = frameResults.reduce((acc, f) => acc + (f.result?.fields?.length || 0), 0);
+        const editFrame = frameResults.find((f) => f.result?.hasEditUnlockButton);
+        if (initialFieldTotal === 0 && editFrame) {
+          showBanner("info", "Unlocking read-only Edit / Bearbeiten mode on portal...");
+          await callSingleFrame(tab.id, editFrame.frameId, "unlockReadOnlyEditMode", {});
+          frameResults = await callAllFrames(tab.id, "scrapeForm", { emptyFilesOnly: false });
         }
       }
 
-      const missingByFrame = new Map();
-      const missingByUid = new Map();
-      for (const md of mapped.missingDocs || []) {
-        const fId = uidToFrameId.get(md.uid) ?? 0;
-        const list = missingByFrame.get(fId) || [];
-        list.push(md);
-        missingByFrame.set(fId, list);
-        missingByUid.set(md.uid, md);
-      }
-
-      const targetFrames = new Set([
-        ...fieldsByFrame.keys(),
-        ...attachmentsByFrame.keys(),
-        ...missingByFrame.keys(),
-      ]);
-
+      const maxPasses = docsOnly ? 1 : 3;
       let totalFilled = 0;
       let totalAttached = 0;
       let totalSkipped = 0;
       let totalInferred = 0;
-      const undoableFrames = [];
-      const attachedMetaByUid = new Map();
+      const undoableFramesSet = new Set();
+      let latestEssayDrafts = [];
+      let latestDetectedFileSlots = [];
+      let latestMissingDocs = [];
+      let cascadePassesRun = 0;
 
-      for (const fId of targetFrames) {
-        const res = await callSingleFrame(tab.id, fId, "applyAutoFill", {
-          skipFields: docsOnly,
-          emptyFilesOnly: docsOnly,
-          protectEditedFields: Boolean(els.protectEditedCheckbox.checked),
-          fieldMappings: fieldsByFrame.get(fId) || [],
-          fileAttachments: attachmentsByFrame.get(fId) || [],
-          missingDocs: missingByFrame.get(fId) || [],
-        });
-        if (res && res.ok) {
-          totalFilled += res.filledCount || 0;
-          totalAttached += res.attachedCount || 0;
-          totalSkipped += res.skippedProtected || 0;
-          totalInferred += res.inferredCount || 0;
-          if (res.canUndo) undoableFrames.push(fId);
-          for (const am of res.attachedMeta || []) {
-            attachedMetaByUid.set(am.uid, am);
+      for (let pass = 1; pass <= maxPasses; pass++) {
+        if (pass > 1) {
+          showBanner("info", `Portal revealed new fields after dropdown/PostBack — running pass ${pass}...`);
+          frameResults = await callAllFrames(tab.id, "scrapeForm", { emptyFilesOnly: false });
+          if (!frameResults || frameResults.length === 0) break;
+        }
+        cascadePassesRun = pass;
+
+        const mainFrame = frameResults.find((f) => f.frameId === 0)?.result || frameResults[0].result;
+        state.lastPageContext = {
+          pageUrl: mainFrame.pageUrl || tab.url || "",
+          pageTitle: mainFrame.pageTitle || tab.title || "",
+          programHeading: frameResults
+            .map((f) => f.result.programHeading)
+            .filter(Boolean)
+            .join(" | ")
+            .slice(0, 480),
+        };
+
+        const uidToFrameId = new Map();
+        const allFields = [];
+        const allFileInputs = [];
+        const rawSlotsByUid = new Map();
+
+        for (const fr of frameResults) {
+          for (const field of fr.result.fields || []) {
+            uidToFrameId.set(field.uid, fr.frameId);
+            allFields.push(field);
           }
+          // Only map file inputs on pass 1 (or docsOnly) so we don't re-upload files during cascading field passes
+          if (pass === 1 || docsOnly) {
+            for (const fi of fr.result.fileInputs || []) {
+              uidToFrameId.set(fi.uid, fr.frameId);
+              allFileInputs.push({
+                uid: fi.uid,
+                label: fi.label,
+                name: fi.name,
+                id: fi.id,
+                accept: fi.accept,
+                required: fi.required,
+                isModalUploadTrigger: Boolean(fi.isModalUploadTrigger),
+                surroundingText: fi.surroundingText,
+              });
+              rawSlotsByUid.set(fi.uid, {
+                uid: fi.uid,
+                frameId: fr.frameId,
+                label: fi.label || fi.name || "File Upload Slot",
+                englishLabel: "",
+                accept: fi.accept || "",
+                required: Boolean(fi.required),
+                attachedFileName: fi.currentFileName || "",
+                attachedSizeBytes: fi.currentFileSizeBytes || 0,
+                attachedMimeType: "",
+                suggestedDocType: "",
+                missingReason: "",
+              });
+            }
+          }
+        }
+
+        if (docsOnly && allFileInputs.length === 0) {
+          showBanner("success", "No empty file upload slots remain on this page.");
+          return;
+        }
+
+        if (pass > 1 && allFields.length === 0) {
+          break;
+        }
+
+        const mapResp = await apiFetch("/api/extension/map-form", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            studentId: state.selectedStudentId,
+            pageUrl: state.lastPageContext.pageUrl,
+            pageTitle: state.lastPageContext.pageTitle,
+            programHeading: state.lastPageContext.programHeading,
+            fields: docsOnly ? [] : allFields,
+            fileInputs: pass === 1 || docsOnly ? allFileInputs : [],
+          }),
+        });
+        const mapped = await mapResp.json();
+
+        const lang = String(mapped.detectedLanguage || "en").toLowerCase().slice(0, 2);
+        state.detectedLanguage = lang;
+        if (lang && lang !== "en") {
+          const langName = LANGUAGE_NAMES[lang] || lang.toUpperCase();
+          els.langNotice.textContent = `${langName} portal detected — Gemini mapped foreign labels and added English helper text.`;
+          els.langNotice.classList.remove("hidden");
+        } else {
+          els.langNotice.classList.add("hidden");
+        }
+
+        // Download raw bytes for matched Vault files (pass 1 / docsOnly)
+        const attachmentsByFrame = new Map();
+        const matchedFileInfoByUid = new Map();
+        const failedDownloads = [];
+        if (pass === 1 || docsOnly) {
+          for (const fm of mapped.fileMappings || []) {
+            const fId = uidToFrameId.get(fm.uid) ?? 0;
+            try {
+              const base64Data = await downloadDocumentAsBase64(fm.docId);
+              const list = attachmentsByFrame.get(fId) || [];
+              list.push({
+                uid: fm.uid,
+                fileName: fm.fileName,
+                mimeType: fm.mimeType,
+                base64Data,
+              });
+              attachmentsByFrame.set(fId, list);
+              matchedFileInfoByUid.set(fm.uid, fm);
+            } catch (dlErr) {
+              failedDownloads.push({
+                uid: fm.uid,
+                label: rawSlotsByUid.get(fm.uid)?.label || fm.fileName || "Document Upload",
+                suggestedDocType: "OTHER",
+                reason: `Vault file "${fm.fileName}" could not be read (${dlErr?.message || "re-upload in Vault"}).`,
+              });
+            }
+          }
+          if (failedDownloads.length > 0) {
+            mapped.missingDocs = [...(mapped.missingDocs || []), ...failedDownloads];
+          }
+        }
+
+        const fieldsByFrame = new Map();
+        if (!docsOnly) {
+          for (const fm of mapped.fieldMappings || []) {
+            const fId = uidToFrameId.get(fm.uid) ?? 0;
+            const list = fieldsByFrame.get(fId) || [];
+            list.push(fm);
+            fieldsByFrame.set(fId, list);
+          }
+        }
+
+        const missingByFrame = new Map();
+        const missingByUid = new Map();
+        if (pass === 1 || docsOnly) {
+          for (const md of mapped.missingDocs || []) {
+            const fId = uidToFrameId.get(md.uid) ?? 0;
+            const list = missingByFrame.get(fId) || [];
+            list.push(md);
+            missingByFrame.set(fId, list);
+            missingByUid.set(md.uid, md);
+          }
+          latestMissingDocs = mapped.missingDocs || [];
+        }
+
+        const targetFrames = new Set([
+          ...fieldsByFrame.keys(),
+          ...attachmentsByFrame.keys(),
+          ...missingByFrame.keys(),
+        ]);
+
+        let passFilled = 0;
+        let passDomMutated = false;
+        let passRemainingEmpty = 0;
+        const attachedMetaByUid = new Map();
+
+        for (const fId of targetFrames) {
+          const res = await callSingleFrame(tab.id, fId, "applyAutoFill", {
+            skipFields: docsOnly,
+            emptyFilesOnly: docsOnly,
+            // Always protect already-filled values on cascade pass 2+ so earlier fields are preserved
+            protectEditedFields: pass > 1 ? true : Boolean(els.protectEditedCheckbox.checked),
+            fieldMappings: fieldsByFrame.get(fId) || [],
+            fileAttachments: pass === 1 || docsOnly ? attachmentsByFrame.get(fId) || [] : [],
+            missingDocs: pass === 1 || docsOnly ? missingByFrame.get(fId) || [] : [],
+          });
+          if (res && res.ok) {
+            passFilled += res.filledCount || 0;
+            totalFilled += res.filledCount || 0;
+            totalAttached += res.attachedCount || 0;
+            totalSkipped += res.skippedProtected || 0;
+            totalInferred += res.inferredCount || 0;
+            if (res.canUndo) undoableFramesSet.add(fId);
+            if (res.domMutated || (res.newFieldsAppeared || 0) > 0) passDomMutated = true;
+            passRemainingEmpty += res.remainingEmptyCount || 0;
+            for (const am of res.attachedMeta || []) {
+              attachedMetaByUid.set(am.uid, am);
+            }
+          }
+        }
+
+        if (!docsOnly) {
+          const fieldMapByUid = new Map(allFields.map((f) => [f.uid, f]));
+          const newDrafts = (mapped.essayDrafts || []).map((ed) => {
+            const src = fieldMapByUid.get(ed.uid);
+            return {
+              uid: ed.uid,
+              frameId: uidToFrameId.get(ed.uid) ?? 0,
+              questionLabel: ed.questionLabel || src?.label || "Open-Ended Question",
+              englishTranslation: ed.englishTranslation || "",
+              maxLength: ed.maxLength || src?.maxLength || undefined,
+              surroundingText: src?.surroundingText || "",
+              draftText: ed.draftText || "",
+            };
+          });
+          if (newDrafts.length > 0 || pass === 1) {
+            latestEssayDrafts = newDrafts;
+          }
+        }
+
+        if (pass === 1 || docsOnly) {
+          const nextSlots = [];
+          for (const [uid, baseSlot] of rawSlotsByUid.entries()) {
+            const attachedMeta = attachedMetaByUid.get(uid);
+            const matchedInfo = matchedFileInfoByUid.get(uid);
+            const missingInfo = missingByUid.get(uid);
+
+            if (attachedMeta) {
+              baseSlot.attachedFileName = attachedMeta.fileName;
+              baseSlot.attachedSizeBytes = attachedMeta.byteLength || matchedInfo?.fileSizeBytes || 0;
+              baseSlot.attachedMimeType = matchedInfo?.mimeType || "";
+            }
+            if (missingInfo) {
+              baseSlot.suggestedDocType = missingInfo.suggestedDocType || "";
+              baseSlot.missingReason = missingInfo.reason || "";
+              if (missingInfo.englishLabel) baseSlot.englishLabel = missingInfo.englishLabel;
+            }
+            nextSlots.push(baseSlot);
+          }
+          latestDetectedFileSlots = nextSlots;
+        }
+
+        // Decide whether another cascade pass is needed (CAS Campus / WebForms revealed new fields after dropdown/postback)
+        if (docsOnly || !passDomMutated || passFilled === 0 || passRemainingEmpty === 0) {
+          break;
         }
       }
 
-      state.canUndoFrames = undoableFrames;
-      els.undoAutofillBtn.disabled = undoableFrames.length === 0;
+      state.canUndoFrames = Array.from(undoableFramesSet);
+      els.undoAutofillBtn.disabled = state.canUndoFrames.length === 0;
 
-      // Update Essay Review Desk (NEVER auto-inserted without counselor review!)
       if (!docsOnly) {
-        const fieldMapByUid = new Map(allFields.map((f) => [f.uid, f]));
-        state.essayDrafts = (mapped.essayDrafts || []).map((ed) => {
-          const src = fieldMapByUid.get(ed.uid);
-          return {
-            uid: ed.uid,
-            frameId: uidToFrameId.get(ed.uid) ?? 0,
-            questionLabel: ed.questionLabel || src?.label || "Open-Ended Question",
-            englishTranslation: ed.englishTranslation || "",
-            maxLength: ed.maxLength || src?.maxLength || undefined,
-            surroundingText: src?.surroundingText || "",
-            draftText: ed.draftText || "",
-          };
-        });
+        state.essayDrafts = latestEssayDrafts;
         renderEssayDesk();
       }
 
-      // Build unified portal file slots state for Docs tab + 10MB meter
-      const nextSlots = [];
-      for (const [uid, baseSlot] of rawSlotsByUid.entries()) {
-        const attachedMeta = attachedMetaByUid.get(uid);
-        const matchedInfo = matchedFileInfoByUid.get(uid);
-        const missingInfo = missingByUid.get(uid);
-
-        if (attachedMeta) {
-          baseSlot.attachedFileName = attachedMeta.fileName;
-          baseSlot.attachedSizeBytes = attachedMeta.byteLength || matchedInfo?.fileSizeBytes || 0;
-          baseSlot.attachedMimeType = matchedInfo?.mimeType || "";
-        }
-        if (missingInfo) {
-          baseSlot.suggestedDocType = missingInfo.suggestedDocType || "";
-          baseSlot.missingReason = missingInfo.reason || "";
-          if (missingInfo.englishLabel) baseSlot.englishLabel = missingInfo.englishLabel;
-        }
-        nextSlots.push(baseSlot);
-      }
-      state.detectedFileSlots = nextSlots;
+      state.detectedFileSlots = latestDetectedFileSlots;
       renderFileSlots();
 
-      // Update summary strip
       els.runSummary.classList.remove("hidden");
       if (!docsOnly) {
         els.sumFields.textContent = String(totalFilled);
         els.sumEssays.textContent = String(state.essayDrafts.length);
       }
       els.sumFiles.textContent = String(totalAttached);
-      els.sumMissing.textContent = String((mapped.missingDocs || []).length);
+      els.sumMissing.textContent = String(latestMissingDocs.length);
 
-      // Prefill Log Application drawer with current page context
       prefillLogApplicationForm();
+
+      // Safe "Fill & Next →" advancement (NEVER clicks final Submit / Antrag absenden!)
+      let advancedLabel = "";
+      if (advanceNext && !docsOnly) {
+        const nextFrame = frameResults.find((f) => f.result?.hasSafeNextStep);
+        if (nextFrame) {
+          showBanner("info", `Filled ${totalFilled} field(s) — clicking "${nextFrame.result.nextStepLabel || "Next"}"...`);
+          const navRes = await callSingleFrame(tab.id, nextFrame.frameId, "clickSafeNextStep", {});
+          if (navRes && navRes.ok) {
+            advancedLabel = navRes.clickedLabel || "Next";
+          }
+        }
+      }
 
       const parts = [];
       if (!docsOnly) parts.push(`Filled ${totalFilled} field(s)`);
+      if (cascadePassesRun > 1) parts.push(`${cascadePassesRun} cascade passes`);
       if (!docsOnly && totalInferred > 0) parts.push(`${totalInferred} AI-inferred (verify amber)`);
       if (totalSkipped > 0) parts.push(`${totalSkipped} protected`);
       if (totalAttached > 0) parts.push(`attached ${totalAttached} file(s)`);
       if (!docsOnly && state.essayDrafts.length > 0) {
         parts.push(`${state.essayDrafts.length} essay(s) ready in Review Desk`);
       }
-      if ((mapped.missingDocs || []).length > 0) {
-        parts.push(`${mapped.missingDocs.length} missing doc(s) in Docs tab`);
+      if (latestMissingDocs.length > 0) {
+        parts.push(`${latestMissingDocs.length} missing doc(s) in Docs tab`);
       }
-      showBanner((mapped.missingDocs || []).length > 0 ? "info" : "success", parts.join(" · ") || "Scan completed.");
+      if (advancedLabel) {
+        parts.push(`moved forward via "${advancedLabel}"`);
+      } else if (advanceNext) {
+        parts.push("stopped here (no safe Next button — review before submitting)");
+      }
+      showBanner(latestMissingDocs.length > 0 ? "info" : "success", parts.join(" · ") || "Scan completed.");
     } catch (err) {
       showBanner("error", err.message || "AutoFill failed.");
     } finally {
       els.autofillAllBtn.disabled = false;
+      if (els.autofillNextBtn) els.autofillNextBtn.disabled = false;
       els.attachDocsOnlyBtn.disabled = false;
     }
   }
@@ -1725,9 +1802,12 @@
     await fetchStudentDetail(state.selectedStudentId, false);
   });
 
-  els.autofillAllBtn.addEventListener("click", () => runAutoFill({ docsOnly: false }));
-  els.wizardRescanBtn.addEventListener("click", () => runAutoFill({ docsOnly: false }));
-  els.attachDocsOnlyBtn.addEventListener("click", () => runAutoFill({ docsOnly: true }));
+  els.autofillAllBtn.addEventListener("click", () => runAutoFill({ docsOnly: false, advanceNext: false }));
+  if (els.autofillNextBtn) {
+    els.autofillNextBtn.addEventListener("click", () => runAutoFill({ docsOnly: false, advanceNext: true }));
+  }
+  els.wizardRescanBtn.addEventListener("click", () => runAutoFill({ docsOnly: false, advanceNext: false }));
+  els.attachDocsOnlyBtn.addEventListener("click", () => runAutoFill({ docsOnly: true, advanceNext: false }));
   els.scanSlotsOnlyBtn.addEventListener("click", () => scanSlotsOnly());
 
   els.undoAutofillBtn.addEventListener("click", async () => {

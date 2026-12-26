@@ -3,6 +3,7 @@ import { prisma, getIsDatabaseConfigured } from "../db.js";
 import {
   ExtractedStudentProfile,
   ExtractedTranscriptData,
+  DocumentOcrRecord,
   ApplicationLogEntry,
   ApplicationStatus,
   CaseTimelineEntry,
@@ -25,6 +26,7 @@ import {
   normalizeVisaMilestones,
   normalizeFollowUp,
   normalizeTranscriptData,
+  normalizeDocumentOcrRecords,
   sanitizeFileName,
   extractWorkspaceMeta,
   attachWorkspaceMetaToJson,
@@ -173,6 +175,10 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
     row.transcriptData !== undefined
       ? normalizeTranscriptData(row.transcriptData)
       : normalizeTranscriptData(meta.transcriptData);
+  const documentOcrRecords =
+    row.documentOcrRecords !== undefined
+      ? normalizeDocumentOcrRecords(row.documentOcrRecords)
+      : normalizeDocumentOcrRecords(meta.documentOcrRecords);
   const portalPinHash =
     row.portalPinHash !== undefined ? row.portalPinHash : meta.portalPinHash || null;
   const portalPinUpdatedAt =
@@ -201,6 +207,7 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
     timeline,
     followUp,
     transcriptData,
+    documentOcrRecords,
     readiness: computeCoreReadiness(documents, naDocTypes, customDocSlots),
     portalAccess: {
       hasPin: Boolean(portalPinHash),
@@ -351,6 +358,7 @@ export const vaultStore = {
     timeline?: CaseTimelineEntry[];
     followUp?: FollowUpReminder | null;
     transcriptData?: ExtractedTranscriptData | null;
+    documentOcrRecords?: Record<string, DocumentOcrRecord>;
     portalPinHash?: string | null;
     portalPinUpdatedAt?: string | null;
     portalLocked?: boolean;
@@ -400,6 +408,10 @@ export const vaultStore = {
           params.transcriptData !== undefined
             ? normalizeTranscriptData(params.transcriptData)
             : existingMeta.transcriptData || null,
+        documentOcrRecords:
+          params.documentOcrRecords !== undefined
+            ? normalizeDocumentOcrRecords(params.documentOcrRecords)
+            : normalizeDocumentOcrRecords(existingMeta.documentOcrRecords),
         portalPinHash:
           params.portalPinHash !== undefined
             ? params.portalPinHash
@@ -495,6 +507,12 @@ export const vaultStore = {
           : current.transcriptData !== undefined
           ? normalizeTranscriptData(current.transcriptData)
           : normalizeTranscriptData(existingMeta.transcriptData);
+      const nextOcrRecords =
+        params.documentOcrRecords !== undefined
+          ? normalizeDocumentOcrRecords(params.documentOcrRecords)
+          : current.documentOcrRecords !== undefined
+          ? normalizeDocumentOcrRecords(current.documentOcrRecords)
+          : normalizeDocumentOcrRecords(existingMeta.documentOcrRecords);
 
       const mergedExtracted = normalizeExtractedJson(
         { ...current.extractedJson, ...(params.extractedJson || {}) },
@@ -517,6 +535,7 @@ export const vaultStore = {
         timeline: nextTimeline,
         followUp: nextFollowUp,
         transcriptData: nextTranscript,
+        documentOcrRecords: nextOcrRecords,
         portalPinHash:
           params.portalPinHash !== undefined
             ? params.portalPinHash
@@ -548,6 +567,7 @@ export const vaultStore = {
       .filter((t): t is CaseTimelineEntry => Boolean(t));
     const nextFollowUp = normalizeFollowUp(params.followUp);
     const nextTranscript = normalizeTranscriptData(params.transcriptData);
+    const nextOcrRecords = normalizeDocumentOcrRecords(params.documentOcrRecords);
     const created: VaultProfileRecord = {
       id: `vp_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
       studentId: cleanStudentId,
@@ -567,6 +587,7 @@ export const vaultStore = {
       timeline: nextTimeline,
       followUp: nextFollowUp,
       transcriptData: nextTranscript,
+      documentOcrRecords: nextOcrRecords,
       portalPinHash: params.portalPinHash ?? null,
       portalPinUpdatedAt: params.portalPinUpdatedAt ?? null,
       portalLocked: Boolean(params.portalLocked),

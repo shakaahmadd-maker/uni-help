@@ -130,6 +130,18 @@ export interface ExtractedTranscriptData {
   courses: TranscriptCourseEntry[];
 }
 
+export interface DocumentOcrRecord {
+  docId: string;
+  docType: string;
+  slotLabel?: string;
+  fileName: string;
+  text: string;
+  pagesProcessed?: number;
+  avgConfidence?: number;
+  engine?: "local-ocr" | "pdf-text" | "gemini";
+  scannedAt: string;
+}
+
 export interface SkippedScannedDocInfo {
   docId?: string;
   docType: string;
@@ -441,6 +453,7 @@ export interface StudentVaultProfileDetail {
   timeline?: CaseTimelineEntry[];
   followUp?: FollowUpReminder | null;
   transcriptData?: ExtractedTranscriptData | null;
+  documentOcrRecords?: Record<string, DocumentOcrRecord>;
   readiness?: VaultReadinessSummary;
   portalAccess?: PortalAccessMeta;
   status: "draft" | "verified";
@@ -897,19 +910,25 @@ export const vaultApi = {
   async ingestOcrTexts(
     id: string,
     payload: {
-      mode?: "cv" | "transcript" | "cv_and_transcript";
+      mode?: "cv" | "transcript" | "cv_and_transcript" | "document" | "all";
       overwrite?: boolean;
       documents: Array<{
         docId?: string;
         docType: string;
+        slotLabel?: string;
         fileName: string;
         mimeType?: string;
+        pagesProcessed?: number;
+        avgConfidence?: number;
+        engine?: "local-ocr" | "pdf-text" | "gemini";
         text: string;
       }>;
     }
   ): Promise<{
     profile: StudentVaultProfileDetail;
     documentsProcessed: number;
+    ocrSavedCount?: number;
+    totalOcrDocsSaved?: number;
     fieldsExtracted: number;
     fieldsUpdated: string[];
     transcriptExtracted?: boolean;

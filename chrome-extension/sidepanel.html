@@ -12,7 +12,7 @@
         <span class="uhc-kicker">UNI HELP CONSULTANTS</span>
         <h1>AutoFill AI &amp; Vault</h1>
       </div>
-      <span id="ext-version-label" class="uhc-version">v2.0.5</span>
+      <span id="ext-version-label" class="uhc-version">v2.1.0</span>
     </header>
 
     <!-- Update Available Banner -->
@@ -90,9 +90,14 @@
       <section id="tab-autofill" class="uhc-panel">
         <div class="uhc-card">
           <div class="uhc-actions-stack">
-            <button id="autofill-all-btn" type="button" class="uhc-btn-primary">
-              Scan &amp; AutoFill Page
-            </button>
+            <div class="uhc-row-gap">
+              <button id="autofill-all-btn" type="button" class="uhc-btn-primary uhc-flex-1">
+                Scan &amp; AutoFill
+              </button>
+              <button id="autofill-next-btn" type="button" class="uhc-btn-gold" title="AutoFill current step (including dropdowns &amp; popups), then safely click Next / Weiter (never clicks final Submit)">
+                Fill &amp; Next →
+              </button>
+            </div>
             <div class="uhc-row-gap">
               <button id="undo-autofill-btn" type="button" class="uhc-btn-outline uhc-flex-1" disabled>
                 Undo AutoFill
