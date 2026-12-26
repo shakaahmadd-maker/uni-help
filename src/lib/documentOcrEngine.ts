@@ -324,7 +324,6 @@ async function renderPdfPageToCanvas(
   await page.render({
     canvasContext: ctx,
     viewport,
-    canvas,
   }).promise;
 
   return canvas;
