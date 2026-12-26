@@ -66,6 +66,7 @@ import {
 } from "./backend/src/lib/geminiVault.js";
 import {
   quickReadStudentDocuments,
+  ingestOcrDocumentTexts,
   isTranscriptLikeDoc,
   isCvLikeDoc,
   QuickReadMode,
@@ -1805,6 +1806,7 @@ app.post(
         try {
           const buffer = await readVaultFileBuffer(doc.fileUrl);
           docsWithBuffers.push({
+            docId: doc.id,
             docType: doc.docType,
             fileName: doc.fileName,
             mimeType: doc.mimeType,
@@ -1865,6 +1867,12 @@ app.post(
         status: profile.status,
       });
 
+      const remainingSkippedDocs = usedGeminiForTranscript
+        ? result.skippedScannedDocs.filter(
+            (d) => !result.skippedScannedTranscripts.some((t) => t.fileName === d.fileName)
+          )
+        : result.skippedScannedDocs;
+
       return res.json({
         success: true,
         data: {
@@ -1872,11 +1880,8 @@ app.post(
           documentsProcessed,
           fieldsExtracted: result.fieldsExtracted + (usedGeminiForTranscript ? 1 : 0),
           fieldsUpdated: result.fieldsUpdated,
-          skippedScannedFiles: usedGeminiForTranscript
-            ? result.skippedScannedFiles.filter(
-                (f) => !result.skippedScannedTranscripts.some((t) => t.fileName === f)
-              )
-            : result.skippedScannedFiles,
+          skippedScannedFiles: remainingSkippedDocs.map((d) => d.fileName),
+          skippedScannedDocs: remainingSkippedDocs,
           transcriptExtracted,
           transcriptCoursesCount: finalTranscript?.courses?.length || 0,
           usedGeminiForTranscript,
@@ -1890,6 +1895,90 @@ app.post(
         error: {
           code: "QUICK_READ_FAILED",
           message: err?.message || "Failed to auto-read student documents",
+        },
+      });
+    }
+  }
+);
+
+app.post(
+  "/api/admin/vault/:id/ingest-ocr",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    try {
+      const id = decodeURIComponent(String(req.params.id || "")).trim();
+      const overwrite = Boolean(req.body?.overwrite);
+      const rawMode = String(req.body?.mode || "cv_and_transcript").toLowerCase();
+      const mode: QuickReadMode =
+        rawMode === "cv" || rawMode === "transcript" ? rawMode : "cv_and_transcript";
+      const rawDocs = Array.isArray(req.body?.documents) ? req.body.documents : [];
+
+      const db = readFallbackVaultDb();
+      const profile = db.profiles.find((p) => p.id === id || p.studentId === id);
+      if (!profile) {
+        return res.status(404).json({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+        });
+      }
+
+      const ocrDocs = rawDocs
+        .filter((d: any) => d && typeof d.text === "string" && d.text.trim().length >= 15)
+        .slice(0, 12)
+        .map((d: any) => ({
+          docId: typeof d.docId === "string" ? d.docId.slice(0, 80) : undefined,
+          docType: String(d.docType || "TRANSCRIPT").slice(0, 60),
+          fileName: String(d.fileName || "scanned-document").slice(0, 180),
+          mimeType: typeof d.mimeType === "string" ? d.mimeType.slice(0, 100) : undefined,
+          text: String(d.text || "").slice(0, 120_000),
+        }));
+
+      if (ocrDocs.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: "EMPTY_OCR_TEXT",
+            message:
+              "No readable text was detected by the OCR engine. Check image clarity or try Gemini AI OCR.",
+          },
+        });
+      }
+
+      const result = ingestOcrDocumentTexts(ocrDocs, profile.extractedJson, {
+        overwrite,
+        mode,
+        existingTranscript: normalizeTranscriptData(profile.transcriptData),
+      });
+
+      const updated = upsertLocalProfile({
+        studentId: profile.studentId,
+        fullName: result.extractedProfile.fullName || profile.fullName,
+        email: result.extractedProfile.email || profile.email,
+        phone: result.extractedProfile.phone || profile.phone,
+        extractedJson: result.extractedProfile,
+        transcriptData: result.transcriptData,
+        status: profile.status,
+      });
+
+      return res.json({
+        success: true,
+        data: {
+          profile: updated,
+          documentsProcessed: result.documentsProcessed,
+          fieldsExtracted: result.fieldsExtracted,
+          fieldsUpdated: result.fieldsUpdated,
+          transcriptExtracted: result.transcriptExtracted,
+          transcriptCoursesCount: result.transcriptData?.courses?.length || 0,
+          mode,
+        },
+      });
+    } catch (err: any) {
+      console.error("[VaultIngestOcr] Error:", err);
+      return res.status(500).json({
+        success: false,
+        error: {
+          code: "INGEST_OCR_FAILED",
+          message: err?.message || "Failed to parse OCR text into student profile",
         },
       });
     }

@@ -123,10 +123,18 @@ export interface ExtractedTranscriptData {
   totalCredits?: string;
   mediumOfInstruction?: string;
   notes?: string;
+  rawOcrText?: string;
   sourceDocuments?: string[];
-  extractedBy?: "quick-read" | "gemini" | "manual";
+  extractedBy?: "quick-read" | "local-ocr" | "gemini" | "manual";
   extractedAt?: string;
   courses: TranscriptCourseEntry[];
+}
+
+export interface SkippedScannedDocInfo {
+  docId?: string;
+  docType: string;
+  fileName: string;
+  mimeType: string;
 }
 
 export type DocumentReadMode = "cv" | "transcript" | "cv_and_transcript" | "all";
@@ -867,6 +875,7 @@ export const vaultApi = {
     fieldsExtracted: number;
     fieldsUpdated: string[];
     skippedScannedFiles: string[];
+    skippedScannedDocs?: SkippedScannedDocInfo[];
     transcriptExtracted?: boolean;
     transcriptCoursesCount?: number;
     usedGeminiForTranscript?: boolean;
@@ -880,6 +889,41 @@ export const vaultApi = {
           overwrite: Boolean(options?.overwrite),
           mode: options?.mode || "cv_and_transcript",
           useAiForScannedTranscript: options?.useAiForScannedTranscript !== false,
+        }),
+      }
+    );
+  },
+
+  async ingestOcrTexts(
+    id: string,
+    payload: {
+      mode?: "cv" | "transcript" | "cv_and_transcript";
+      overwrite?: boolean;
+      documents: Array<{
+        docId?: string;
+        docType: string;
+        fileName: string;
+        mimeType?: string;
+        text: string;
+      }>;
+    }
+  ): Promise<{
+    profile: StudentVaultProfileDetail;
+    documentsProcessed: number;
+    fieldsExtracted: number;
+    fieldsUpdated: string[];
+    transcriptExtracted?: boolean;
+    transcriptCoursesCount?: number;
+    mode?: string;
+  }> {
+    return apiRequest(
+      `/api/admin/vault/${encodeURIComponent(id)}/ingest-ocr`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          mode: payload.mode || "cv_and_transcript",
+          overwrite: Boolean(payload.overwrite),
+          documents: payload.documents,
         }),
       }
     );

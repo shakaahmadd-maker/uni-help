@@ -195,8 +195,9 @@ export interface ExtractedTranscriptData {
   totalCredits?: string;
   mediumOfInstruction?: string;
   notes?: string;
+  rawOcrText?: string;
   sourceDocuments?: string[];
-  extractedBy?: "quick-read" | "gemini" | "manual";
+  extractedBy?: "quick-read" | "local-ocr" | "gemini" | "manual";
   extractedAt?: string;
   courses: TranscriptCourseEntry[];
 }
@@ -261,6 +262,8 @@ export function normalizeTranscriptData(raw: any): ExtractedTranscriptData | nul
   const mediumOfInstruction = cleanStr(raw.mediumOfInstruction, 100);
   const notes =
     typeof raw.notes === "string" ? raw.notes.trim().slice(0, 1500) : "";
+  const rawOcrText =
+    typeof raw.rawOcrText === "string" ? raw.rawOcrText.trim().slice(0, 14000) : "";
 
   const sourceDocuments = Array.isArray(raw.sourceDocuments)
     ? Array.from(
@@ -287,12 +290,16 @@ export function normalizeTranscriptData(raw: any): ExtractedTranscriptData | nul
       totalCredits ||
       mediumOfInstruction ||
       notes ||
+      rawOcrText ||
       courses.length > 0
   );
   if (!hasAny) return null;
 
   const extractedBy =
-    raw.extractedBy === "gemini" || raw.extractedBy === "quick-read" || raw.extractedBy === "manual"
+    raw.extractedBy === "gemini" ||
+    raw.extractedBy === "quick-read" ||
+    raw.extractedBy === "local-ocr" ||
+    raw.extractedBy === "manual"
       ? raw.extractedBy
       : undefined;
 
@@ -311,6 +318,7 @@ export function normalizeTranscriptData(raw: any): ExtractedTranscriptData | nul
     ...(totalCredits ? { totalCredits } : {}),
     ...(mediumOfInstruction ? { mediumOfInstruction } : {}),
     ...(notes ? { notes } : {}),
+    ...(rawOcrText ? { rawOcrText } : {}),
     ...(sourceDocuments.length > 0 ? { sourceDocuments } : {}),
     ...(extractedBy ? { extractedBy } : {}),
     extractedAt:
@@ -362,6 +370,7 @@ export function mergeTranscriptData(
     totalCredits: pick(normExisting.totalCredits, normIncoming.totalCredits),
     mediumOfInstruction: pick(normExisting.mediumOfInstruction, normIncoming.mediumOfInstruction),
     notes: pick(normExisting.notes, normIncoming.notes),
+    rawOcrText: normIncoming.rawOcrText || normExisting.rawOcrText,
     sourceDocuments: mergedSources,
     extractedBy: normIncoming.extractedBy || normExisting.extractedBy,
     extractedAt: normIncoming.extractedAt || new Date().toISOString(),

@@ -13,10 +13,26 @@ import {
 export type QuickReadMode = "cv" | "transcript" | "cv_and_transcript";
 
 export interface QuickReadDocumentInput {
+  docId?: string;
   docType: string;
   fileName: string;
   mimeType: string;
   buffer: Buffer;
+}
+
+export interface SkippedScannedDocSummary {
+  docId?: string;
+  docType: string;
+  fileName: string;
+  mimeType: string;
+}
+
+export interface OcrTextDocumentInput {
+  docId?: string;
+  docType: string;
+  fileName: string;
+  mimeType?: string;
+  text: string;
 }
 
 export interface QuickReadResult {
@@ -27,6 +43,7 @@ export interface QuickReadResult {
   fieldsExtracted: number;
   fieldsUpdated: string[];
   skippedScannedFiles: string[];
+  skippedScannedDocs: SkippedScannedDocSummary[];
   skippedScannedTranscripts: QuickReadDocumentInput[];
   mode: QuickReadMode;
 }
@@ -1208,16 +1225,35 @@ function isCourseNoiseLine(line: string): boolean {
   );
 }
 
+function normalizeOcrLineForTranscript(line: string): string {
+  return line
+    .replace(/[│┃║¦]/g, " | ")
+    .replace(/[—–]/g, "-")
+    .replace(/\t+/g, "  ")
+    // Repair common OCR O/0 confusion inside decimal GPAs/numbers like "3.O4" or "4.OO"
+    .replace(/(\d)\.([Oo])(\d)/g, "$1.0$3")
+    .replace(/(\d)\.(\d)([Oo])\b/g, "$1.$20")
+    .replace(/(\d)\.([Oo]{2})\b/g, "$1.00")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function parseTranscriptText(
   rawText: string,
-  fileName?: string
+  fileName?: string,
+  options?: { extractedBy?: "quick-read" | "local-ocr" }
 ): ExtractedTranscriptData | null {
-  if (!rawText || rawText.trim().length < 30) return null;
+  if (!rawText || rawText.trim().length < 25) return null;
 
-  const lines = rawText
+  const cleanedRaw = rawText
     .replace(/\r\n/g, "\n")
+    .replace(/(\d)\.([Oo])(\d)/g, "$1.0$3")
+    .replace(/(\d)\.(\d)([Oo])\b/g, "$1.$20")
+    .replace(/(\d)\.([Oo]{2})\b/g, "$1.00");
+
+  const lines = cleanedRaw
     .split("\n")
-    .map((l) => l.replace(/\s+/g, " ").trim())
+    .map(normalizeOcrLineForTranscript)
     .filter(Boolean);
 
   let institution = "";
@@ -1235,22 +1271,24 @@ export function parseTranscriptText(
   let mediumOfInstruction = "";
 
   // 1. Institution detection (top header lines first)
-  for (const line of lines.slice(0, 18)) {
+  for (const line of lines.slice(0, 22)) {
+    const plain = line.replace(/[|]+/g, " ").replace(/\s+/g, " ").trim();
     if (
       !institution &&
-      /\b(university|institute\s+of|college\s+of|polytechnic|hochschule|universit[aä]t|school\s+of\s+engineering|board\s+of\s+intermediate)\b/i.test(
-        line
+      /\b(university|institute\s+of|college\s+of|polytechnic|hochschule|universit[aä]t|school\s+of\s+engineering|board\s+of\s+intermediate|board\s+of\s+secondary|bise\b|higher\s+education)\b/i.test(
+        plain
       ) &&
-      line.length <= 130 &&
-      !/^(official\s+transcript|transcript\s+of\s+records|student\s+name|program)/i.test(line)
+      plain.length <= 140 &&
+      !/^(official\s+transcript|transcript\s+of\s+records|student\s+name|program)/i.test(plain)
     ) {
-      institution = line.replace(/^(institution|university)\s*[:\-–]\s*/i, "").trim();
+      institution = plain.replace(/^(institution|university)\s*[:\-–]\s*/i, "").trim();
       break;
     }
   }
 
   // 2. Key-value header lines across the document
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/[|]+/g, " ").replace(/\s+/g, " ").trim();
     if (!institution) {
       const m = line.match(/^(?:university|institution|awarding\s+institution)\s*[:\-–]\s*(.+)$/i);
       if (m && m[1].trim().length >= 4) institution = m[1].trim();
@@ -1262,24 +1300,24 @@ export function parseTranscriptText(
       if (m && m[1].trim().length >= 2) {
         degreeTitle = m[1].trim();
       } else if (
-        /\b(bachelor\s+of\s+[a-z\s&]+|master\s+of\s+[a-z\s&]+|b\.?\s*s\.?\s+(?:in\s+)?[a-z\s&]+|m\.?\s*sc\.?\s+(?:in\s+)?[a-z\s&]+|m\.?\s*phil\.?\s+(?:in\s+)?[a-z\s&]+|b\.?\s*sc\.?\s+(?:in\s+)?[a-z\s&]+)\b/i.test(
+        /\b(bachelor\s+of\s+[a-z\s&]+|master\s+of\s+[a-z\s&]+|b\.?\s*s\.?\s+(?:in\s+)?[a-z\s&]+|m\.?\s*sc\.?\s+(?:in\s+)?[a-z\s&]+|m\.?\s*phil\.?\s+(?:in\s+)?[a-z\s&]+|b\.?\s*sc\.?\s+(?:in\s+)?[a-z\s&]+|higher\s+secondary\s+school\s+certificate|secondary\s+school\s+certificate)\b/i.test(
           line
         ) &&
-        line.length <= 110
+        line.length <= 120
       ) {
         const dm = line.match(
-          /\b((?:bachelor|master)\s+of\s+[A-Za-z][A-Za-z\s&(),-]{2,70}|(?:BS|B\.Sc\.?|MSc|M\.Sc\.?|M\.Phil\.?|BBA|MBA|B\.E\.?)\s+(?:in\s+)?[A-Za-z][A-Za-z\s&(),-]{2,60})/i
+          /\b((?:bachelor|master)\s+of\s+[A-Za-z][A-Za-z\s&(),-]{2,70}|(?:BS|B\.Sc\.?|MSc|M\.Sc\.?|M\.Phil\.?|BBA|MBA|B\.E\.?|B\.Tech\.?)\s+(?:in\s+)?[A-Za-z][A-Za-z\s&(),-]{2,60}|(?:Higher\s+)?Secondary\s+School\s+Certificate(?:\s*\([^)]+\))?)/i
         );
         if (dm) degreeTitle = dm[1].trim();
       }
     }
     if (!major) {
-      const m = line.match(/^(?:major|specialization|discipline|field\s+of\s+study|department)\s*[:\-–]\s*(.+)$/i);
+      const m = line.match(/^(?:major|specialization|discipline|field\s+of\s+study|department|group)\s*[:\-–]\s*(.+)$/i);
       if (m && m[1].trim().length >= 2) major = m[1].trim();
     }
     if (!studentRegNo) {
       const m = line.match(
-        /(?:registration\s*(?:no\.?|number)|reg\.?\s*no\.?|roll\s*(?:no\.?|number)|student\s*id|enrolment\s*no\.?|matriculation\s*no\.?)\s*[:\-–#]?\s*([A-Z0-9][A-Z0-9\/\-_.]{3,40})/i
+        /(?:registration\s*(?:no\.?|number)|reg\.?\s*no\.?|roll\s*(?:no\.?|number)|student\s*id|enrolment\s*no\.?|enrollment\s*no\.?|matriculation\s*no\.?)\s*[:\-–#]?\s*([A-Z0-9][A-Z0-9\/\-_.]{3,40})/i
       );
       if (m) studentRegNo = m[1].trim();
     }
@@ -1291,7 +1329,7 @@ export function parseTranscriptText(
     }
     if (!graduationDate) {
       const m = line.match(
-        /(?:date\s+of\s+(?:graduation|award|completion|issue)|conferred\s+on|graduated\s+on|completion\s+date)\s*[:\-–]\s*([A-Za-z0-9\s,\-\/]{4,40})/i
+        /(?:date\s+of\s+(?:graduation|award|completion|issue|declaration)|conferred\s+on|graduated\s+on|completion\s+date)\s*[:\-–]\s*([A-Za-z0-9\s,\-\/]{4,40})/i
       );
       if (m) graduationDate = m[1].trim();
     }
@@ -1301,40 +1339,52 @@ export function parseTranscriptText(
     }
   }
 
-  // 3. CGPA / Percentage / Credits / Scale extraction across full text
-  const cgpaMatch = rawText.match(
-    /(?:cumulative\s+gpa|overall\s+cgpa|final\s+cgpa|cgpa|cumulative\s+grade\s+point\s+average)\s*[:\-–=]?\s*(\d\.\d{1,3})(?:\s*(?:\/|out\s+of)\s*(\d(?:\.\d{1,2})?))?/i
+  // 3. CGPA / Percentage / Marks / Credits / Scale extraction across full text
+  const cgpaMatch = cleanedRaw.match(
+    /(?:cumulative\s+gpa|overall\s+cgpa|final\s+cgpa|cgpa|cumulative\s+grade\s+point\s+average|overall\s+gpa|final\s+gpa)\s*[:\-–=|]?\s*(\d\.\d{1,3})(?:\s*(?:\/|out\s+of)\s*(\d(?:\.\d{1,2})?))?/i
   );
   if (cgpaMatch) {
     overallCgpa = cgpaMatch[1];
     if (cgpaMatch[2]) maxGrade = cgpaMatch[2];
   } else {
-    const slashGpa = rawText.match(/\b([234]\.\d{1,2})\s*(?:\/|out\s+of)\s*(4\.0{0,2}|5\.0{0,2})\b/i);
+    const slashGpa = cleanedRaw.match(/\b([1234]\.\d{1,2})\s*(?:\/|out\s+of)\s*(4\.0{0,2}|5\.0{0,2})\b/i);
     if (slashGpa) {
       overallCgpa = slashGpa[1];
       maxGrade = slashGpa[2];
     }
   }
 
-  const pctMatch = rawText.match(
-    /(?:overall\s+percentage|percentage|aggregate|marks\s+obtained\s*%?)\s*[:\-–=]?\s*(\d{2,3}(?:\.\d{1,2})?)\s*%/i
+  const pctMatch = cleanedRaw.match(
+    /(?:overall\s+percentage|percentage|aggregate|marks\s+obtained\s*%?)\s*[:\-–=|]?\s*(\d{2,3}(?:\.\d{1,2})?)\s*%/i
   );
   if (pctMatch) {
     overallPercentage = `${pctMatch[1]}%`;
+  } else {
+    // Auto-calculate percentage from "Marks Obtained: 912 / 1100" or "Total Marks 1100 Obtained 912"
+    const marksFrac = cleanedRaw.match(
+      /(?:marks\s+obtained|obtained\s+marks|grand\s+total|total\s+marks)\s*[:\-–=|]?\s*(\d{3,4})\s*(?:\/|out\s+of)\s*(\d{3,4})/i
+    );
+    if (marksFrac) {
+      const obt = parseFloat(marksFrac[1]);
+      const tot = parseFloat(marksFrac[2]);
+      if (tot > 0 && obt > 0 && obt <= tot) {
+        overallPercentage = `${((obt / tot) * 100).toFixed(2)}%`;
+      }
+    }
   }
 
-  const creditsMatch = rawText.match(
-    /(?:total\s+(?:credit\s*hours?|credits?|ects)(?:\s+earned|\s+completed)?|credits?\s+completed|credit\s*hours?\s+earned)\s*[:\-–=]?\s*(\d{2,3}(?:\.\d)?)\s*(?:credit\s*hours?|credits?|cr\.?\s*hrs?\.?|ects)?/i
+  const creditsMatch = cleanedRaw.match(
+    /(?:total\s+(?:credit\s*hours?|credits?|ects)(?:\s+earned|\s+completed)?|credits?\s+completed|credit\s*hours?\s+earned|total\s+cr\.?\s*hrs?\.?)\s*[:\-–=|]?\s*(\d{2,3}(?:\.\d)?)\s*(?:credit\s*hours?|credits?|cr\.?\s*hrs?\.?|ects)?/i
   );
   if (creditsMatch) {
     const unit = /ects/i.test(creditsMatch[0]) ? "ECTS" : "Credit Hours";
     totalCredits = `${creditsMatch[1]} ${unit}`;
   }
 
-  const maxScaleMatch = rawText.match(/(?:max(?:imum)?\s*(?:gpa|grade|cgpa)|scale\s+of)\s*[:\-–=]?\s*(\d(?:\.\d{1,2})?|100)/i);
+  const maxScaleMatch = cleanedRaw.match(/(?:max(?:imum)?\s*(?:gpa|grade|cgpa)|scale\s+of)\s*[:\-–=|]?\s*(\d(?:\.\d{1,2})?|100)/i);
   if (!maxGrade && maxScaleMatch) maxGrade = maxScaleMatch[1];
 
-  const minPassMatch = rawText.match(/(?:min(?:imum)?\s*pass(?:ing)?\s*(?:gpa|grade|marks|cgpa)?)\s*[:\-–=]?\s*(\d(?:\.\d{1,2})?|\d{2}%?)/i);
+  const minPassMatch = cleanedRaw.match(/(?:min(?:imum)?\s*pass(?:ing)?\s*(?:gpa|grade|marks|cgpa)?)\s*[:\-–=|]?\s*(\d(?:\.\d{1,2})?|\d{2}%?)/i);
   if (minPassMatch) minPassingGrade = minPassMatch[1];
 
   if (!maxGrade && overallCgpa) {
@@ -1355,79 +1405,109 @@ export function parseTranscriptText(
     gradingSystem = "Percentage (0–100%)";
   }
 
-  // 4. Course-by-course extraction
+  // 4. OCR-tolerant Course-by-course extraction
   const courses: TranscriptCourseEntry[] = [];
   let currentSemester = "";
   let totalParsedCredits = 0;
 
-  for (const line of lines) {
+  const classifyMetricTokens = (tokens: string[]) => {
+    let credits = "";
+    let grade = "";
+    let marks = "";
+    for (const rawTok of tokens) {
+      const tok = rawTok.replace(/[,;]+$/, "").trim();
+      if (!tok) continue;
+      if (!grade && /^(?:[A-DF][+\-]?|PASS|P|W|I|S)$/i.test(tok)) {
+        grade = tok.toUpperCase();
+        continue;
+      }
+      if (!marks && /^\d{1,3}\s*\/\s*\d{2,3}$/.test(tok)) {
+        marks = tok.replace(/\s+/g, "");
+        continue;
+      }
+      if (!marks && /^\d{2,3}(?:\.\d{1,2})?%$/.test(tok)) {
+        marks = tok;
+        continue;
+      }
+      const num = parseFloat(tok);
+      if (Number.isFinite(num)) {
+        if (!credits && /^\d{1,2}(?:\.[05])?$/.test(tok) && num > 0 && num <= 15) {
+          credits = tok;
+          continue;
+        }
+        if (!marks && num >= 35 && num <= 150) {
+          marks = tok;
+          continue;
+        }
+        if (!grade && /^\d\.\d{1,2}$/.test(tok) && num >= 0 && num <= 5) {
+          // GPA / German grade fallback when no letter grade
+          grade = tok;
+          continue;
+        }
+      }
+    }
+    return { credits, grade, marks };
+  };
+
+  for (const rawLine of lines) {
+    const cleanLine = rawLine.replace(/^\s*(?:\d{1,2}[.)]\s+)/, "").trim();
+    const pipeFree = cleanLine.replace(/[|]+/g, " ").replace(/\s+/g, " ").trim();
+
     // Detect semester / term heading
-    const semMatch = line.match(
-      /^(?:(semester|term|year|part|session)\s*[-:#]?\s*(\d+|[IVX]+|one|two|three|four|five|six|seven|eight|first|second|third|fourth|fifth|sixth|seventh|eighth)|\b(fall|spring|summer|winter)\s+(?:semester\s+)?(20\d{2}|19\d{2})|(first|second|third|fourth|fifth|sixth|seventh|eighth|1st|2nd|3rd|[4-8]th)\s+semester)\b/i
+    const semMatch = pipeFree.match(
+      /^(?:(semester|term|year|part|session)\s*[-:#]?\s*(\d+|[IVX]+|one|two|three|four|five|six|seven|eight|first|second|third|fourth|fifth|sixth|seventh|eighth)|\b(fall|spring|summer|winter)\s+(?:semester\s+)?(20\d{2}|19\d{2})|(first|second|third|fourth|fifth|sixth|seventh|eighth|1st|2nd|3rd|[4-8]th)\s+(?:semester|year))\b/i
     );
-    if (semMatch && line.length <= 65 && !/[A-Z]{2,5}[\s-]?\d{3,4}/.test(line)) {
-      currentSemester = line.replace(/[:\-–]+$/, "").trim();
+    if (semMatch && pipeFree.length <= 70 && !/[A-Z]{2,5}[\s-]?\d{3,4}/.test(pipeFree)) {
+      currentSemester = pipeFree.replace(/[:\-–]+$/, "").trim();
       continue;
     }
 
-    if (isCourseNoiseLine(line)) continue;
+    if (isCourseNoiseLine(pipeFree)) continue;
 
-    // Pattern A: Course Code + Title + Credits + Grade/Marks
-    // e.g. "CS-101 Introduction to Computing 3.0 A 88" or "MATH 204 Linear Algebra 3 B+"
-    const codeRow = line.match(
-      /^([A-Z]{2,6}[\s-]?\d{2,4}[A-Z]?)\s+([A-Za-z][A-Za-z0-9\s&(),\/\-:+.]{2,95}?)\s+(\d(?:\.\d)?(?:\s*(?:cr|hrs|ects))?)\s+([A-F][+\-]?|\d(?:\.\d{1,2})|\d{2,3}(?:\.\d{1,2})?%?)(?:\s+(\d{1,3}(?:\.\d{1,2})?%?|[A-F][+\-]?|\d\.\d{1,2}))?$/i
+    // Pattern A: Course Code + Title + 2..5 trailing metric columns (Credits / Marks / Grade / GPA / Quality Points)
+    // Handles:
+    //   "CS-101 Programming Fundamentals 3 A 89"
+    //   "CS-101 Programming Fundamentals 3.0 89 A 4.00"
+    //   "EE 211L Digital Logic Lab 1 92/100 A+ 4.0"
+    const codeRow = pipeFree.match(
+      /^([A-Z]{2,6}[\s\-_]?\d{2,4}[A-Z]?)\s+([A-Za-z][A-Za-z0-9\s&(),\/\-:+.]{2,95}?)\s+((?:(?:\d{1,3}(?:\.\d{1,2})?(?:%|\/\d{2,3})?|[A-DF][+\-]?|PASS)\s*){2,5})$/i
     );
     if (codeRow) {
       const code = codeRow[1].trim();
-      const title = codeRow[2].trim().replace(/[\-–|]+$/, "").trim();
-      const credits = codeRow[3].replace(/\s*(?:cr|hrs|ects)$/i, "").trim();
-      const col4 = codeRow[4].trim();
-      const col5 = (codeRow[5] || "").trim();
-      let grade = "";
-      let marks = "";
-      if (/^[A-F][+\-]?$/i.test(col4)) {
-        grade = col4.toUpperCase();
-        marks = col5;
-      } else if (/^[A-F][+\-]?$/i.test(col5)) {
-        marks = col4;
-        grade = col5.toUpperCase();
-      } else if (col4.includes("%") || (parseFloat(col4) > 5 && parseFloat(col4) <= 100)) {
-        marks = col4;
-        grade = col5;
-      } else {
-        grade = col4;
-        marks = col5;
+      const title = codeRow[2].trim().replace(/[\-–|:]+$/, "").trim();
+      const tailTokens = codeRow[3].trim().split(/\s+/).filter(Boolean);
+      const { credits, grade, marks } = classifyMetricTokens(tailTokens);
+      if (title.length >= 3 && (credits || grade || marks)) {
+        const crNum = parseFloat(credits);
+        if (Number.isFinite(crNum) && crNum > 0 && crNum <= 20) totalParsedCredits += crNum;
+        courses.push({
+          id: `crs_${courses.length + 1}`,
+          semester: currentSemester || undefined,
+          courseCode: code,
+          courseTitle: title,
+          credits: credits || undefined,
+          grade: grade || undefined,
+          marks: marks || undefined,
+        });
+        continue;
       }
-      const crNum = parseFloat(credits);
-      if (Number.isFinite(crNum) && crNum > 0 && crNum <= 20) totalParsedCredits += crNum;
-      courses.push({
-        id: `crs_${courses.length + 1}`,
-        semester: currentSemester || undefined,
-        courseCode: code,
-        courseTitle: title,
-        credits,
-        grade: grade || undefined,
-        marks: marks || undefined,
-      });
-      continue;
     }
 
-    // Pattern B: Pipe/Tab-delimited row: "Title | Credits | Grade" or "Code | Title | Credits | Grade"
-    if (line.includes("|") || line.includes("\t")) {
-      const parts = line
+    // Pattern B: Pipe/Tab-delimited row: "Title | Credits | Grade" or "Code | Title | Credits | Grade | Marks"
+    if (cleanLine.includes("|") || rawLine.includes("\t")) {
+      const parts = cleanLine
         .split(/[|\t]+/)
         .map((p) => p.trim())
         .filter(Boolean);
-      if (parts.length >= 3 && parts.length <= 6) {
-        const hasCodeFirst = /^[A-Z]{2,6}[\s-]?\d{2,4}[A-Z]?$/i.test(parts[0]);
-        const code = hasCodeFirst ? parts[0] : "";
-        const title = hasCodeFirst ? parts[1] : parts[0];
-        const rest = hasCodeFirst ? parts.slice(2) : parts.slice(1);
+      if (parts.length >= 3 && parts.length <= 7) {
+        // Strip leading serial column if numeric
+        const cols = /^\d{1,2}$/.test(parts[0]) ? parts.slice(1) : parts;
+        const hasCodeFirst = cols.length >= 3 && /^[A-Z]{2,6}[\s\-_]?\d{2,4}[A-Z]?$/i.test(cols[0]);
+        const code = hasCodeFirst ? cols[0] : "";
+        const title = hasCodeFirst ? cols[1] : cols[0];
+        const rest = hasCodeFirst ? cols.slice(2) : cols.slice(1);
         if (title && /[A-Za-z]{3,}/.test(title) && !isCourseNoiseLine(title)) {
-          const credits = rest.find((r) => /^\d{1,2}(?:\.\d)?$/.test(r) && parseFloat(r) <= 15) || "";
-          const grade = rest.find((r) => /^[A-F][+\-]?$/i.test(r)) || "";
-          const marks =
-            rest.find((r) => r !== credits && r !== grade && /\d/.test(r)) || "";
+          const { credits, grade, marks } = classifyMetricTokens(rest);
           if (credits || grade || marks) {
             const crNum = parseFloat(credits);
             if (Number.isFinite(crNum) && crNum > 0 && crNum <= 20) totalParsedCredits += crNum;
@@ -1437,11 +1517,62 @@ export function parseTranscriptText(
               courseCode: code || undefined,
               courseTitle: title,
               credits: credits || undefined,
-              grade: grade ? grade.toUpperCase() : undefined,
+              grade: grade || undefined,
               marks: marks || undefined,
             });
+            continue;
           }
         }
+      }
+    }
+
+    // Pattern C: No-code course row with Credits + Letter Grade (+ optional marks)
+    // e.g. "Data Structures and Algorithms 4 A 91" or "Organic Chemistry 3.0 B+"
+    const noCodeGradeRow = pipeFree.match(
+      /^([A-Za-z][A-Za-z0-9\s&(),\/\-:+.]{3,75}?)\s+(\d(?:\.[05])?)\s+([A-DF][+\-]?)(?:\s+(\d{1,3}(?:\.\d{1,2})?%?))?$/i
+    );
+    if (noCodeGradeRow) {
+      const title = noCodeGradeRow[1].trim();
+      const credits = noCodeGradeRow[2].trim();
+      const grade = noCodeGradeRow[3].trim().toUpperCase();
+      const marks = (noCodeGradeRow[4] || "").trim();
+      if (!isCourseNoiseLine(title) && !/^(name|father|date|session|roll|reg|total|grand|result|status|division)\b/i.test(title)) {
+        const crNum = parseFloat(credits);
+        if (Number.isFinite(crNum) && crNum > 0 && crNum <= 15) totalParsedCredits += crNum;
+        courses.push({
+          id: `crs_${courses.length + 1}`,
+          semester: currentSemester || undefined,
+          courseTitle: title,
+          credits,
+          grade,
+          marks: marks || undefined,
+        });
+        continue;
+      }
+    }
+
+    // Pattern D: Annual / Board / DMC marks row without credits: "Physics 100 84" or "Mathematics 150 132 A+"
+    const marksOnlyRow = pipeFree.match(
+      /^([A-Za-z][A-Za-z\s&(),\/\-]{3,60}?)\s+(50|75|100|150|200)\s+(\d{2,3})(?:\s+([A-DF][+\-]?|\d{2,3}(?:\.\d{1,2})?%))?$/i
+    );
+    if (marksOnlyRow) {
+      const title = marksOnlyRow[1].trim();
+      const maxM = parseInt(marksOnlyRow[2], 10);
+      const obtM = parseInt(marksOnlyRow[3], 10);
+      const extra = (marksOnlyRow[4] || "").trim();
+      if (
+        obtM <= maxM &&
+        !isCourseNoiseLine(title) &&
+        !/^(total|grand\s+total|aggregate|maximum|minimum|marks|name|father|date|roll|reg)\b/i.test(title)
+      ) {
+        const grade = /^[A-DF][+\-]?$/i.test(extra) ? extra.toUpperCase() : "";
+        courses.push({
+          id: `crs_${courses.length + 1}`,
+          semester: currentSemester || undefined,
+          courseTitle: title,
+          grade: grade || undefined,
+          marks: `${obtM}/${maxM}`,
+        });
       }
     }
   }
@@ -1464,8 +1595,9 @@ export function parseTranscriptText(
     gradingSystem,
     totalCredits,
     mediumOfInstruction,
+    rawOcrText: options?.extractedBy === "local-ocr" ? rawText.trim().slice(0, 14000) : undefined,
     sourceDocuments: fileName ? [fileName] : [],
-    extractedBy: "quick-read",
+    extractedBy: options?.extractedBy || "quick-read",
     extractedAt: new Date().toISOString(),
     courses,
   });
@@ -1491,6 +1623,7 @@ export function quickReadStudentDocuments(
   const base = normalizeExtractedJson(existingProfile || {});
   const mergedExtracted: Partial<ExtractedStudentProfile> = {};
   const skippedScannedFiles: string[] = [];
+  const skippedScannedDocs: SkippedScannedDocSummary[] = [];
   const skippedScannedTranscripts: QuickReadDocumentInput[] = [];
   let documentsProcessed = 0;
 
@@ -1513,13 +1646,23 @@ export function quickReadStudentDocuments(
     }
   }
 
+  const pushSkipped = (doc: QuickReadDocumentInput) => {
+    skippedScannedFiles.push(doc.fileName);
+    skippedScannedDocs.push({
+      docId: doc.docId,
+      docType: doc.docType,
+      fileName: doc.fileName,
+      mimeType: doc.mimeType,
+    });
+  };
+
   // 1. Read CV (and supporting non-transcript text docs) when mode includes CV
   if (mode === "cv" || mode === "cv_and_transcript") {
     const targetCvDocs = [...cvDocs, ...otherDocs];
     for (const doc of targetCvDocs) {
       const text = extractRawTextFromDocument(doc);
       if (!text || text.replace(/\s+/g, "").length < 40) {
-        skippedScannedFiles.push(doc.fileName);
+        pushSkipped(doc);
         continue;
       }
       documentsProcessed++;
@@ -1553,12 +1696,12 @@ export function quickReadStudentDocuments(
     for (const doc of orderedTranscriptDocs) {
       const text = extractRawTextFromDocument(doc);
       if (!text || text.replace(/\s+/g, "").length < 40) {
-        skippedScannedFiles.push(doc.fileName);
+        pushSkipped(doc);
         skippedScannedTranscripts.push(doc);
         continue;
       }
       documentsProcessed++;
-      const parsedTranscript = parseTranscriptText(text, doc.fileName);
+      const parsedTranscript = parseTranscriptText(text, doc.fileName, { extractedBy: "quick-read" });
       if (parsedTranscript) {
         transcriptExtracted = true;
         mergedTranscript = mergeTranscriptData(mergedTranscript, parsedTranscript, overwrite);
@@ -1621,7 +1764,156 @@ export function quickReadStudentDocuments(
     fieldsExtracted: Object.keys(mergedExtracted).length + (transcriptExtracted ? 1 : 0),
     fieldsUpdated,
     skippedScannedFiles,
+    skippedScannedDocs,
     skippedScannedTranscripts,
+    mode,
+  };
+}
+
+// ============================================================
+// 6. OCR-TEXT INGESTION ORCHESTRATOR (FOR SCANNED PDFs & IMAGES)
+// Processes text recognized by the built-in browser OCR engine
+// (pdfjs-dist + Tesseract.js) and merges into profile + transcriptData.
+// ============================================================
+export function ingestOcrDocumentTexts(
+  ocrDocs: OcrTextDocumentInput[],
+  existingProfile?: Partial<ExtractedStudentProfile>,
+  options?: {
+    overwrite?: boolean;
+    mode?: QuickReadMode;
+    existingTranscript?: ExtractedTranscriptData | null;
+  }
+): QuickReadResult {
+  const overwrite = Boolean(options?.overwrite);
+  const mode: QuickReadMode =
+    options?.mode === "cv" || options?.mode === "transcript"
+      ? options.mode
+      : "cv_and_transcript";
+  const base = normalizeExtractedJson(existingProfile || {});
+  const mergedExtracted: Partial<ExtractedStudentProfile> = {};
+  let documentsProcessed = 0;
+
+  let mergedTranscript: ExtractedTranscriptData | null = normalizeTranscriptData(
+    options?.existingTranscript
+  );
+  let transcriptExtracted = false;
+
+  const validDocs = ocrDocs.filter((d) => String(d.text || "").replace(/\s+/g, "").length >= 25);
+
+  const cvDocs: OcrTextDocumentInput[] = [];
+  const transcriptDocs: OcrTextDocumentInput[] = [];
+
+  for (const doc of validDocs) {
+    if (mode === "transcript") {
+      transcriptDocs.push(doc);
+    } else if (mode === "cv") {
+      cvDocs.push(doc);
+    } else if (isTranscriptLikeDoc(doc)) {
+      transcriptDocs.push(doc);
+    } else {
+      cvDocs.push(doc);
+    }
+  }
+
+  // 1. Parse CV OCR texts
+  for (const doc of cvDocs) {
+    documentsProcessed++;
+    const parsed = parseCvTextToProfile(doc.text);
+    for (const key of Object.keys(EMPTY_EXTRACTED_PROFILE) as Array<keyof ExtractedStudentProfile>) {
+      const incoming = parsed[key];
+      if (typeof incoming === "string" && incoming.trim().length > 0 && !mergedExtracted[key]) {
+        mergedExtracted[key] = incoming.trim();
+      }
+    }
+  }
+
+  // 2. Parse Transcript OCR texts
+  const combinedRawOcrChunks: string[] = [];
+  for (const doc of transcriptDocs) {
+    documentsProcessed++;
+    combinedRawOcrChunks.push(`--- ${doc.fileName} ---\n${doc.text.trim()}`);
+    const parsedTranscript = parseTranscriptText(doc.text, doc.fileName, {
+      extractedBy: "local-ocr",
+    });
+    if (parsedTranscript) {
+      transcriptExtracted = true;
+      mergedTranscript = mergeTranscriptData(mergedTranscript, parsedTranscript, overwrite);
+    }
+    const parsedProfile = parseCvTextToProfile(doc.text);
+    for (const key of [
+      "bachelorDegree",
+      "bachelorUniversity",
+      "bachelorDates",
+      "cgpa",
+      "graduationYear",
+      "creditHours",
+      "mainSubjects",
+      "mastersDegree",
+      "mastersUniversity",
+      "mastersCgpa",
+      "mastersDates",
+      "highSchool",
+      "matricSsc",
+    ] as Array<keyof ExtractedStudentProfile>) {
+      const incoming = parsedProfile[key];
+      if (typeof incoming === "string" && incoming.trim().length > 0 && !mergedExtracted[key]) {
+        mergedExtracted[key] = incoming.trim();
+      }
+    }
+  }
+
+  // Ensure rawOcrText is always retained even if a faint scan yielded only partial headers
+  if (combinedRawOcrChunks.length > 0) {
+    const rawCombined = combinedRawOcrChunks.join("\n\n").slice(0, 14000);
+    mergedTranscript = normalizeTranscriptData({
+      ...(mergedTranscript || { courses: [] }),
+      rawOcrText: rawCombined,
+      extractedBy: "local-ocr",
+      sourceDocuments: Array.from(
+        new Set([
+          ...(mergedTranscript?.sourceDocuments || []),
+          ...transcriptDocs.map((d) => d.fileName),
+        ])
+      ),
+    });
+    if (mergedTranscript) transcriptExtracted = true;
+  }
+
+  let finalProfile: ExtractedStudentProfile = { ...base };
+  const fieldsUpdated: string[] = [];
+
+  for (const key of Object.keys(EMPTY_EXTRACTED_PROFILE) as Array<keyof ExtractedStudentProfile>) {
+    const incoming = mergedExtracted[key];
+    if (!incoming) continue;
+    const existingVal = String(finalProfile[key] || "").trim();
+    if (overwrite || !existingVal) {
+      if (existingVal !== incoming) {
+        finalProfile[key] = incoming;
+        fieldsUpdated.push(key);
+      }
+    }
+  }
+
+  if (mergedTranscript) {
+    const beforeSnapshot = { ...finalProfile };
+    finalProfile = applyTranscriptToProfileFields(finalProfile, mergedTranscript, overwrite);
+    for (const key of Object.keys(EMPTY_EXTRACTED_PROFILE) as Array<keyof ExtractedStudentProfile>) {
+      if (beforeSnapshot[key] !== finalProfile[key] && !fieldsUpdated.includes(key)) {
+        fieldsUpdated.push(key);
+      }
+    }
+  }
+
+  return {
+    extractedProfile: normalizeExtractedJson(finalProfile),
+    transcriptData: mergedTranscript,
+    transcriptExtracted,
+    documentsProcessed,
+    fieldsExtracted: Object.keys(mergedExtracted).length + (transcriptExtracted ? 1 : 0),
+    fieldsUpdated,
+    skippedScannedFiles: [],
+    skippedScannedDocs: [],
+    skippedScannedTranscripts: [],
     mode,
   };
 }

@@ -47,6 +47,7 @@ import {
   Link2,
   GraduationCap,
   BookOpen,
+  ScanText,
 } from "lucide-react";
 import {
   vaultApi,
@@ -80,6 +81,12 @@ import { downloadStudentDossierPdf } from "../utils/dossierPdf";
 import { buildZipBlob, ZipInputFile } from "../utils/zipBuilder";
 import { BulkApplicationsCsvModal, BulkStudentsCsvModal } from "./VaultCsvModals";
 import { TranscriptWorkspaceCard, computeBavarianGrade } from "./TranscriptWorkspaceCard";
+import {
+  runLocalDocumentOcrBatch,
+  isOcrEligibleDocument,
+  type OcrProgressUpdate,
+  type OcrDocumentInput,
+} from "../lib/documentOcrEngine";
 
 const CUSTOM_SLOT_PRESETS: Array<{ label: string; description: string; acceptedFormats: string }> = [
   {
@@ -817,6 +824,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const [savingProfile, setSavingProfile] = useState(false);
   const [quickReading, setQuickReading] = useState(false);
   const [extractingGemini, setExtractingGemini] = useState(false);
+  const [localOcrRunning, setLocalOcrRunning] = useState(false);
+  const [localOcrProgress, setLocalOcrProgress] = useState<OcrProgressUpdate | null>(null);
+  const ocrAbortRef = useRef<AbortController | null>(null);
   const [showReadMenu, setShowReadMenu] = useState(false);
   const [savingTranscript, setSavingTranscript] = useState(false);
   const [transcriptAutoExpanded, setTranscriptAutoExpanded] = useState(false);
@@ -1980,12 +1990,190 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     });
   }, [activeProfile]);
 
+  const handleCancelLocalOcr = () => {
+    if (ocrAbortRef.current) {
+      ocrAbortRef.current.abort();
+      ocrAbortRef.current = null;
+    }
+  };
+
+  const handleLocalOcrScan = async (
+    mode: "cv" | "transcript" | "cv_and_transcript" = "cv_and_transcript",
+    options?: {
+      targetDocIds?: string[];
+      forceOcr?: boolean;
+      isAutoFallback?: boolean;
+    }
+  ) => {
+    if (!activeProfile) return;
+    setShowReadMenu(false);
+
+    const isTranscriptDocItem = (d: StudentVaultDocItem) => {
+      const t = String(d.docType || "").toUpperCase();
+      if (t === "TRANSCRIPT" || t === "DEGREE" || t === "MATRIC_SSC" || t === "INTER_HSSC") {
+        return true;
+      }
+      return /\b(transcript|marksheet|mark\s*sheet|dmc|grade\s*sheet|academic\s*record)\b/i.test(
+        d.fileName || ""
+      );
+    };
+
+    const isCvDocItem = (d: StudentVaultDocItem) => {
+      const t = String(d.docType || "").toUpperCase();
+      if (t === "CV") return true;
+      return /\b(cv|resume|curriculum\s*vitae|europass)\b/i.test(d.fileName || "");
+    };
+
+    const allDocs = activeProfile.documents || [];
+    let selectedDocs: StudentVaultDocItem[] = [];
+
+    if (options?.targetDocIds && options.targetDocIds.length > 0) {
+      const idSet = new Set(options.targetDocIds);
+      selectedDocs = allDocs.filter((d) => idSet.has(d.id) && isOcrEligibleDocument(d));
+    } else {
+      selectedDocs = allDocs.filter((d) => {
+        if (!isOcrEligibleDocument(d)) return false;
+        if (mode === "transcript") return isTranscriptDocItem(d);
+        if (mode === "cv") return isCvDocItem(d);
+        return isTranscriptDocItem(d) || isCvDocItem(d);
+      });
+    }
+
+    // Prioritize TRANSCRIPT and CV docs first, cap at 5 docs per batch for crisp responsiveness
+    selectedDocs = [...selectedDocs]
+      .sort((a, b) => {
+        const rank = (d: StudentVaultDocItem) => {
+          const t = String(d.docType || "").toUpperCase();
+          if (t === "TRANSCRIPT") return 0;
+          if (t === "CV") return 1;
+          if (t === "DEGREE") return 2;
+          if (t === "INTER_HSSC") return 3;
+          if (t === "MATRIC_SSC") return 4;
+          return 5;
+        };
+        return rank(a) - rank(b);
+      })
+      .slice(0, 5);
+
+    if (selectedDocs.length === 0) {
+      if (!options?.isAutoFallback) {
+        pushToast(
+          mode === "transcript"
+            ? "Upload a PDF or image Academic Transcript first to run the OCR Engine."
+            : "Upload a PDF or image CV / Transcript first to run the OCR Engine.",
+          "info"
+        );
+      }
+      return;
+    }
+
+    const abortController = new AbortController();
+    ocrAbortRef.current = abortController;
+    setLocalOcrRunning(true);
+    setLocalOcrProgress({
+      stage: "initializing",
+      fileName: selectedDocs[0].fileName,
+      currentFileIndex: 1,
+      totalFiles: selectedDocs.length,
+      currentPage: 1,
+      totalPages: 1,
+      pageProgress: 5,
+      overallPercent: 5,
+      detail: `Downloading ${selectedDocs.length} scanned file${selectedDocs.length === 1 ? "" : "s"} for built-in OCR Engine...`,
+    });
+
+    try {
+      const ocrInputs: OcrDocumentInput[] = [];
+      for (const doc of selectedDocs) {
+        if (abortController.signal.aborted) {
+          throw new DOMException("OCR scan cancelled", "AbortError");
+        }
+        try {
+          const { blob, contentType } = await vaultApi.fetchCounselorDocumentBlob(doc.id);
+          ocrInputs.push({
+            docId: doc.id,
+            docType: doc.docType,
+            fileName: doc.fileName,
+            mimeType: doc.mimeType || contentType,
+            blob,
+          });
+        } catch (dlErr) {
+          console.warn(`[LocalOCR] Could not fetch ${doc.fileName}:`, dlErr);
+        }
+      }
+
+      if (ocrInputs.length === 0) {
+        pushToast("Could not download the uploaded document file(s) for OCR.", "error");
+        return;
+      }
+
+      const ocrOutputs = await runLocalDocumentOcrBatch(ocrInputs, {
+        forceOcr: options?.forceOcr ?? true,
+        maxPagesPerPdf: 8,
+        signal: abortController.signal,
+        onProgress: (update) => setLocalOcrProgress(update),
+      });
+
+      const validOutputs = ocrOutputs.filter((o) => o.text && o.text.trim().length >= 20);
+      if (validOutputs.length === 0) {
+        pushToast(
+          "OCR Engine could not detect readable text in the scan. Try uploading a sharper photo/PDF or use Gemini AI OCR.",
+          "error"
+        );
+        return;
+      }
+
+      const ingested = await vaultApi.ingestOcrTexts(activeProfile.studentId, {
+        mode,
+        overwrite: false,
+        documents: validOutputs.map((o) => ({
+          docId: o.docId,
+          docType: o.docType,
+          fileName: o.fileName,
+          mimeType: o.mimeType,
+          text: o.text,
+        })),
+      });
+
+      syncProfileState(ingested.profile);
+      setActiveTab("profile");
+      if (mode === "transcript" || mode === "cv_and_transcript" || ingested.transcriptExtracted) {
+        setTranscriptAutoExpanded(true);
+      }
+
+      const totalPages = validOutputs.reduce((acc, o) => acc + o.pagesProcessed, 0);
+      const avgConf = Math.round(
+        validOutputs.reduce((acc, o) => acc + o.avgConfidence, 0) / validOutputs.length
+      );
+      const coursesNote = ingested.transcriptExtracted
+        ? ` · Transcript saved (${ingested.transcriptCoursesCount || 0} course${
+            ingested.transcriptCoursesCount === 1 ? "" : "s"
+          })`
+        : "";
+      pushToast(
+        `Built-in OCR Engine read ${totalPages} page${totalPages === 1 ? "" : "s"} (${avgConf}% confidence)${coursesNote}.`,
+        "success"
+      );
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        pushToast("OCR scan cancelled.", "info");
+      } else {
+        pushToast(err?.message || "Built-in OCR scan failed.", "error");
+      }
+    } finally {
+      ocrAbortRef.current = null;
+      setLocalOcrRunning(false);
+      setLocalOcrProgress(null);
+    }
+  };
+
   const handleQuickReadCV = async (
     mode: "cv" | "transcript" | "cv_and_transcript" = "cv_and_transcript"
   ) => {
     if (!activeProfile) return;
     setShowReadMenu(false);
     setQuickReading(true);
+    let autoOcrTargetIds: string[] = [];
     try {
       const res = await vaultApi.quickReadDocuments(activeProfile.studentId, {
         overwrite: false,
@@ -1997,29 +2185,51 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       if (mode === "transcript" || mode === "cv_and_transcript") {
         setTranscriptAutoExpanded(true);
       }
-      const modeLabel =
-        mode === "cv"
-          ? "Auto-Read CV"
-          : mode === "transcript"
-          ? "Read Transcript"
-          : "Read CV & Transcript";
-      const transcriptNote = res.transcriptExtracted
-        ? ` · Transcript saved (${res.transcriptCoursesCount || 0} course${
-            res.transcriptCoursesCount === 1 ? "" : "s"
-          }${res.usedGeminiForTranscript ? " via AI OCR" : ""})`
-        : mode !== "cv" && res.skippedScannedFiles?.length
-        ? " · Scanned transcript detected — click AI Read Transcript for full OCR"
-        : "";
-      pushToast(
-        `${modeLabel}: processed ${res.documentsProcessed} document${
-          res.documentsProcessed === 1 ? "" : "s"
-        } (${res.fieldsExtracted} field${res.fieldsExtracted === 1 ? "" : "s"})${transcriptNote}.`,
-        "success"
+
+      const skippedDocs = (res.skippedScannedDocs || []).filter((d) =>
+        isOcrEligibleDocument({ mimeType: d.mimeType, fileName: d.fileName })
       );
+      autoOcrTargetIds = skippedDocs.map((d) => d.docId).filter(Boolean) as string[];
+
+      // If scanned / image-based PDFs or photos were detected, seamlessly trigger the built-in OCR Engine!
+      if (autoOcrTargetIds.length > 0) {
+        pushToast(
+          `Image-based PDF / scanned document detected (${skippedDocs.length} file${
+            skippedDocs.length === 1 ? "" : "s"
+          }) — starting built-in OCR Engine automatically...`,
+          "info"
+        );
+      } else {
+        const modeLabel =
+          mode === "cv"
+            ? "Auto-Read CV"
+            : mode === "transcript"
+            ? "Read Transcript"
+            : "Read CV & Transcript";
+        const transcriptNote = res.transcriptExtracted
+          ? ` · Transcript saved (${res.transcriptCoursesCount || 0} course${
+              res.transcriptCoursesCount === 1 ? "" : "s"
+            }${res.usedGeminiForTranscript ? " via AI OCR" : ""})`
+          : "";
+        pushToast(
+          `${modeLabel}: processed ${res.documentsProcessed} document${
+            res.documentsProcessed === 1 ? "" : "s"
+          } (${res.fieldsExtracted} field${res.fieldsExtracted === 1 ? "" : "s"})${transcriptNote}.`,
+          "success"
+        );
+      }
     } catch (err: any) {
       pushToast(err?.message || "Could not auto-read documents.", "error");
     } finally {
       setQuickReading(false);
+    }
+
+    if (autoOcrTargetIds.length > 0) {
+      await handleLocalOcrScan(mode, {
+        targetDocIds: autoOcrTargetIds,
+        forceOcr: true,
+        isAutoFallback: true,
+      });
     }
   };
 
@@ -2486,21 +2696,21 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
               <div className="inline-flex items-stretch rounded-xl bg-white shadow-sm overflow-hidden">
                 <button
                   type="button"
-                  disabled={!activeProfile || quickReading || extractingGemini}
+                  disabled={!activeProfile || quickReading || extractingGemini || localOcrRunning}
                   onClick={() => handleQuickReadCV("cv_and_transcript")}
-                  title="Read CV & Academic Transcript together and save transcript courses/grades for future applications"
+                  title="Read CV & Academic Transcript (automatically runs built-in OCR engine for scanned / image-based PDFs)"
                   className="inline-flex items-center gap-1.5 pl-3.5 pr-2.5 py-2 hover:bg-blue-50 text-[#1E3A8A] text-xs sm:text-sm font-semibold transition active:scale-[0.98] disabled:opacity-50 cursor-pointer"
                 >
-                  {quickReading ? (
+                  {quickReading || localOcrRunning ? (
                     <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
                   ) : (
                     <Zap className="w-4 h-4 text-amber-500" />
                   )}
-                  Read CV &amp; Transcript
+                  {localOcrRunning ? "Scanning OCR..." : "Read CV & Transcript"}
                 </button>
                 <button
                   type="button"
-                  disabled={!activeProfile || quickReading || extractingGemini}
+                  disabled={!activeProfile || quickReading || extractingGemini || localOcrRunning}
                   onClick={() => setShowReadMenu((prev) => !prev)}
                   aria-label="Choose CV or Transcript read option"
                   className="px-2 py-2 border-l border-slate-200 hover:bg-blue-50 text-[#1E3A8A] transition disabled:opacity-50 cursor-pointer"
@@ -2510,9 +2720,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
               </div>
 
               {showReadMenu && (
-                <div className="absolute right-0 mt-2 w-72 rounded-xl bg-white border border-slate-200 shadow-xl py-1.5 z-50 text-left">
+                <div className="absolute right-0 mt-2 w-76 rounded-xl bg-white border border-slate-200 shadow-xl py-1.5 z-50 text-left">
                   <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Choose What to Read &amp; Save
+                    Smart Reader (Digital + Auto Scanned OCR)
                   </div>
                   <button
                     type="button"
@@ -2525,7 +2735,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                         Read CV + Transcript
                       </div>
                       <div className="text-[11px] text-slate-500 leading-snug">
-                        Extracts CV profile fields &amp; saves structured transcript courses/grades for future applications.
+                        Reads digital PDFs/DOCX &amp; auto-runs Built-in OCR on image-based PDFs &amp; scans.
                       </div>
                     </div>
                   </button>
@@ -2538,7 +2748,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     <div>
                       <div className="text-xs font-bold text-slate-900">Read CV Only</div>
                       <div className="text-[11px] text-slate-500 leading-snug">
-                        Instant profile extraction from uploaded CV without modifying saved transcript.
+                        Extracts profile fields from digital or scanned CV without modifying transcript.
                       </div>
                     </div>
                   </button>
@@ -2551,7 +2761,41 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     <div>
                       <div className="text-xs font-bold text-slate-900">Read Transcript Only</div>
                       <div className="text-[11px] text-slate-500 leading-snug">
-                        Extracts university, CGPA, grade scale, credits &amp; full course list into Saved Transcript.
+                        Extracts university, CGPA, grade scale, credits &amp; course list into Saved Transcript.
+                      </div>
+                    </div>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-indigo-500">
+                    Built-in Scanned PDF / Image OCR Engine
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleLocalOcrScan("cv_and_transcript", { forceOcr: true })}
+                    className="w-full px-3 py-2 hover:bg-indigo-50 text-left flex items-start gap-2.5 transition cursor-pointer"
+                  >
+                    <ScanText className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        OCR Engine: Scanned CV + Transcript
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-snug">
+                        Renders image-converted PDFs &amp; photos locally with contrast enhancement (no API key needed).
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleLocalOcrScan("transcript", { forceOcr: true })}
+                    className="w-full px-3 py-2 hover:bg-indigo-50 text-left flex items-start gap-2.5 transition cursor-pointer"
+                  >
+                    <BookOpen className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        OCR Engine: Scanned Transcript Only
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-snug">
+                        Force-scan image-based PDF / photo transcripts &amp; DMCs page by page.
                       </div>
                     </div>
                   </button>
@@ -2567,22 +2811,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                         Gemini AI OCR (CV + Transcript)
                       </div>
                       <div className="text-[11px] text-slate-500 leading-snug">
-                        Best for scanned PDF or photo transcripts &amp; image CVs.
-                      </div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleGeminiExtract("transcript")}
-                    className="w-full px-3 py-2 hover:bg-amber-50 text-left flex items-start gap-2.5 transition cursor-pointer"
-                  >
-                    <BookOpen className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="text-xs font-bold text-slate-900">
-                        Gemini AI OCR (Transcript Only)
-                      </div>
-                      <div className="text-[11px] text-slate-500 leading-snug">
-                        Deep AI course-by-course table extraction from scanned transcripts.
+                        Cloud AI multimodal extraction for handwritten or complex multi-column tables.
                       </div>
                     </div>
                   </button>
@@ -2591,7 +2820,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
             </div>
             <button
               type="button"
-              disabled={!activeProfile || extractingGemini || quickReading}
+              disabled={!activeProfile || extractingGemini || quickReading || localOcrRunning}
               onClick={() => handleGeminiExtract("all")}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs sm:text-sm font-bold shadow-sm transition active:scale-[0.98] disabled:opacity-50 cursor-pointer"
             >
@@ -2605,6 +2834,46 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
           </div>
         </div>
       </header>
+
+      {/* Live Built-in Scanned PDF / Image OCR Progress Bar */}
+      {localOcrRunning && localOcrProgress && (
+        <div className="bg-indigo-50 border-b border-indigo-200 px-4 sm:px-6 py-2.5">
+          <div className="max-w-[1600px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-[#1E3A8A] text-white flex items-center justify-center shrink-0">
+                <ScanText className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#1E3A8A] truncate">
+                  Built-in Scanned PDF &amp; Image OCR Engine · File {localOcrProgress.currentFileIndex}/{localOcrProgress.totalFiles} (Page {localOcrProgress.currentPage}/{localOcrProgress.totalPages})
+                </div>
+                <div className="text-[11px] text-indigo-700 truncate">
+                  {localOcrProgress.detail}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="w-36 sm:w-48 h-2 bg-indigo-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#1E3A8A] rounded-full transition-all duration-200"
+                  style={{ width: `${Math.max(4, localOcrProgress.overallPercent)}%` }}
+                />
+              </div>
+              <span className="text-xs font-bold text-[#1E3A8A] tabular-nums w-9 text-right">
+                {localOcrProgress.overallPercent}%
+              </span>
+              <button
+                type="button"
+                onClick={handleCancelLocalOcr}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-700 text-xs font-semibold transition cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ==================== MAIN WORKSPACE LAYOUT ==================== */}
       <main className="max-w-[1600px] w-full mx-auto px-3 sm:px-6 py-4 flex-1 flex flex-col lg:flex-row gap-4 sm:gap-5">
@@ -4898,11 +5167,15 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                         quickReading={quickReading}
                         extractingGemini={extractingGemini}
                         savingTranscript={savingTranscript}
+                        localOcrRunning={localOcrRunning}
+                        localOcrProgress={localOcrProgress}
                         defaultExpanded={
                           transcriptAutoExpanded || Boolean(activeProfile.transcriptData)
                         }
                         onSaveTranscript={handleSaveTranscriptData}
                         onReadTranscript={(mode) => handleQuickReadCV(mode)}
+                        onLocalOcrScan={(mode) => handleLocalOcrScan(mode, { forceOcr: true })}
+                        onCancelLocalOcr={handleCancelLocalOcr}
                         onGeminiTranscriptOcr={(mode) => handleGeminiExtract(mode)}
                         onNotify={pushToast}
                       />
@@ -6269,10 +6542,14 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                 quickReading={quickReading}
                 extractingGemini={extractingGemini}
                 savingTranscript={savingTranscript}
+                localOcrRunning={localOcrRunning}
+                localOcrProgress={localOcrProgress}
                 isModal
                 defaultExpanded
                 onSaveTranscript={handleSaveTranscriptData}
                 onReadTranscript={(mode) => handleQuickReadCV(mode)}
+                onLocalOcrScan={(mode) => handleLocalOcrScan(mode, { forceOcr: true })}
+                onCancelLocalOcr={handleCancelLocalOcr}
                 onGeminiTranscriptOcr={(mode) => handleGeminiExtract(mode)}
                 onNotify={pushToast}
               />
