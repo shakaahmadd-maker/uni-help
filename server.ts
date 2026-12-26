@@ -2788,6 +2788,7 @@ extRouter.post("/map-form", requireExtensionBearer, async (req: Request, res: Re
       pageTitle: typeof pageTitle === "string" ? pageTitle.slice(0, 500) : undefined,
       programHeading: typeof programHeading === "string" ? programHeading.slice(0, 500) : undefined,
       extractedJson: enriched.extractedJson,
+      transcriptData: enriched.transcriptData || null,
       documents: enriched.documents.map((d) => ({
         id: d.id,
         docType: d.docType,
@@ -2836,9 +2837,11 @@ extRouter.post("/answer-question", requireExtensionBearer, async (req: Request, 
         error: { code: "NOT_FOUND", message: "Student vault profile not found" },
       });
     }
+    const enriched = enrichLocalProfile(profile);
     const result = await answerPortalQuestionWithGemini({
-      extractedJson: profile.extractedJson,
-      fullName: profile.fullName,
+      extractedJson: enriched.extractedJson,
+      transcriptData: enriched.transcriptData || null,
+      fullName: enriched.fullName,
       questionLabel: String(questionLabel).slice(0, 600),
       surroundingText: typeof surroundingText === "string" ? surroundingText.slice(0, 1000) : undefined,
       pageUrl: typeof pageUrl === "string" ? pageUrl.slice(0, 2048) : undefined,
@@ -2998,9 +3001,11 @@ extRouter.post("/draft-sop", requireExtensionBearer, async (req: Request, res: R
         error: { code: "NOT_FOUND", message: "Student vault profile not found" },
       });
     }
+    const enriched = enrichLocalProfile(profile);
     const draft = await draftSopWithGemini({
-      extractedJson: profile.extractedJson,
-      fullName: profile.fullName,
+      extractedJson: enriched.extractedJson,
+      transcriptData: enriched.transcriptData || null,
+      fullName: enriched.fullName,
       universityName: typeof universityName === "string" ? universityName.slice(0, 240) : undefined,
       programName: typeof programName === "string" ? programName.slice(0, 240) : undefined,
       pageUrl: typeof pageUrl === "string" ? pageUrl.slice(0, 2048) : undefined,

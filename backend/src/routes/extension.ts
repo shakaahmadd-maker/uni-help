@@ -296,6 +296,7 @@ router.post("/map-form", requireExtensionToken, async (req: Request, res: Respon
       pageTitle: parsed.data.pageTitle,
       programHeading: parsed.data.programHeading,
       extractedJson: profile.extractedJson,
+      transcriptData: profile.transcriptData || null,
       documents: readableDocs.map((d) => ({
         id: d.id,
         docType: d.docType,
@@ -360,6 +361,7 @@ router.post("/answer-question", requireExtensionToken, async (req: Request, res:
 
     const result = await answerPortalQuestionWithGemini({
       extractedJson: profile.extractedJson,
+      transcriptData: profile.transcriptData || null,
       fullName: profile.fullName,
       questionLabel: parsed.data.questionLabel,
       surroundingText: parsed.data.surroundingText,
@@ -583,6 +585,7 @@ router.post("/draft-sop", requireExtensionToken, async (req: Request, res: Respo
 
     const draft = await draftSopWithGemini({
       extractedJson: profile.extractedJson,
+      transcriptData: profile.transcriptData || null,
       fullName: profile.fullName,
       universityName: parsed.data.universityName,
       programName: parsed.data.programName,

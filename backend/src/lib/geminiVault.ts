@@ -570,11 +570,98 @@ function isClearlyIncompatibleMapping(input: FileInputDescriptor, docType: strin
   return false;
 }
 
+function computeBavarianGradeForPrompt(t?: ExtractedTranscriptData | null): string | null {
+  if (!t) return null;
+  const parseNum = (raw?: string) => {
+    if (!raw) return null;
+    const m = String(raw).match(/(\d+(?:\.\d+)?)/);
+    if (!m) return null;
+    const n = parseFloat(m[1]);
+    return Number.isFinite(n) ? n : null;
+  };
+  const nd = parseNum(t.overallCgpa) ?? parseNum(t.overallPercentage);
+  if (nd === null) return null;
+  let nmax = parseNum(t.maxGrade);
+  let nmin = parseNum(t.minPassingGrade);
+  if (nmax === null) nmax = nd > 5 ? 100 : 4.0;
+  if (nmin === null) nmin = nmax === 100 ? 50 : 2.0;
+  if (nmax <= nmin || nd > nmax) return null;
+  const raw = 1 + 3 * ((nmax - nd) / (nmax - nmin));
+  return Math.max(1.0, Math.min(4.0, raw)).toFixed(2);
+}
+
+/**
+ * Formats the student's complete saved Academic Transcript (metadata, grading scale,
+ * German Bavarian converted grade, full course-by-course table, and raw OCR text)
+ * so Gemini can read every single course, credit/ECTS, and grade during form filling,
+ * portal question answering, and SOP drafting.
+ */
+export function formatTranscriptForGeminiPrompt(
+  transcript?: ExtractedTranscriptData | null
+): string {
+  const t = normalizeTranscriptData(transcript);
+  if (!t) return "";
+
+  const bavarian = computeBavarianGradeForPrompt(t);
+  const metaLines = [
+    t.institution ? `- Institution: ${t.institution}` : "",
+    t.degreeTitle ? `- Degree Title: ${t.degreeTitle}` : "",
+    t.major ? `- Major / Specialization: ${t.major}` : "",
+    t.studentRegNo ? `- Registration / Roll No.: ${t.studentRegNo}` : "",
+    t.studyDates ? `- Study Dates: ${t.studyDates}` : "",
+    t.graduationDate ? `- Graduation / Award Date: ${t.graduationDate}` : "",
+    t.overallCgpa ? `- Overall CGPA: ${t.overallCgpa}` : "",
+    t.overallPercentage ? `- Overall Percentage: ${t.overallPercentage}` : "",
+    t.gradingSystem ? `- Grading System: ${t.gradingSystem}` : "",
+    t.maxGrade ? `- Maximum Grade (Best Possible): ${t.maxGrade}` : "",
+    t.minPassingGrade ? `- Minimum Passing Grade: ${t.minPassingGrade}` : "",
+    bavarian ? `- Pre-computed German Bavarian Grade: ${bavarian}` : "",
+    t.totalCredits ? `- Total Credits / ECTS: ${t.totalCredits}` : "",
+    t.mediumOfInstruction ? `- Medium of Instruction: ${t.mediumOfInstruction}` : "",
+    t.notes ? `- Transcript Notes: ${t.notes}` : "",
+  ].filter(Boolean);
+
+  const courseLines = (t.courses || []).map((c, idx) =>
+    `${idx + 1}. ${[
+      c.semester || "",
+      c.courseCode || "",
+      c.courseTitle,
+      c.credits ? `Credits:${c.credits}` : "",
+      c.grade ? `Grade:${c.grade}` : "",
+      c.marks ? `Marks:${c.marks}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | ")}`
+  );
+
+  const sections: string[] = [];
+  if (metaLines.length > 0) {
+    sections.push(metaLines.join("\n"));
+  }
+  if (courseLines.length > 0) {
+    sections.push(
+      `Course-by-Course Transcript Table (${courseLines.length} courses):\n${courseLines.join("\n")}`
+    );
+  }
+  if (t.rawOcrText && t.rawOcrText.trim().length > 0) {
+    // Include raw scanned OCR text so Gemini can also read any unparsed courses, footnotes, or credit legends
+    const rawLimit = courseLines.length < 10 ? 8000 : 4000;
+    sections.push(
+      `Raw Scanned Transcript OCR Text (use as supplemental verification for any subjects/grades/notes not in the table above):\n${t.rawOcrText
+        .trim()
+        .slice(0, rawLimit)}`
+    );
+  }
+
+  return sections.join("\n\n");
+}
+
 export async function mapFormWithGemini(params: {
   pageUrl: string;
   pageTitle?: string;
   programHeading?: string;
   extractedJson: ExtractedStudentProfile;
+  transcriptData?: ExtractedTranscriptData | null;
   documents: Array<{
     id: string;
     docType: string;
@@ -587,8 +674,9 @@ export async function mapFormWithGemini(params: {
 }): Promise<FormMapResult> {
   const ai = getGeminiClient();
   const model = getModelName();
+  const transcriptBlock = formatTranscriptForGeminiPrompt(params.transcriptData);
 
-  const prompt = `You are mapping a student's verified 48-field Europass/admissions profile and vault documents onto an external international university, scholarship, or embassy/Schengen visa web form (such as uni-assist, Universitaly, DreamApply, Studyinfo.fi, UCAS, Erasmus Mundus, or visa portals).
+  const prompt = `You are mapping a student's verified 48-field Europass/admissions profile, full Saved Academic Transcript (including course-by-course grades/credits & OCR scan text), and vault documents onto an external international university, scholarship, or embassy/Schengen visa web form (such as uni-assist, Universitaly, DreamApply, Studyinfo.fi, UCAS, Erasmus Mundus, or visa portals).
 
 Page Context:
 - Page URL: ${params.pageUrl}
@@ -597,7 +685,7 @@ Page Context:
 
 Student Profile JSON:
 ${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
-
+${transcriptBlock ? `\nSaved Academic Transcript (Authoritative for CGPA, Grading Scale, Credits/ECTS, Courses & Subject Grades):\n${transcriptBlock}\n` : ""}
 Available Student Vault Documents:
 ${JSON.stringify(params.documents)}
 
@@ -610,7 +698,10 @@ ${JSON.stringify(params.fileInputs)}
 Strict Mapping & Writing Rules:
 1. MULTI-LANGUAGE PORTAL SUPPORT: Understand German (Vorname, Nachname, Geburtsdatum, Staatsangehörigkeit, Straße, Postleitzahl, Motivationsschreiben, Lebenslauf, Hochschulzugangsberechtigung), Italian (Nome, Cognome, Data di nascita, Cittadinanza, Laurea, Codice Fiscale), French (Prénom, Nom, Date de naissance, Nationalité, Lettre de motivation), Spanish, and English labels seamlessly. Set "detectedLanguage" to the portal's primary ISO code (e.g. "de", "it", "fr", "en"). When the portal is non-English, include a short "englishLabel" or "englishTranslation" so counselors can verify quickly.
 2. STRUCTURED FIELDS -> fieldMappings (Instant Fill):
-   - For hard factual identity fields (passport number, national ID, exact dates, exact grades/test scores, street address), ONLY include entries when present in the Student Profile JSON. Never invent or hallucinate missing IDs, scores, or dates.
+   - For hard factual identity fields (passport number, national ID, exact dates, exact grades/test scores, street address), ONLY include entries when present in the Student Profile JSON or Saved Academic Transcript. Never invent or hallucinate missing IDs, scores, or dates.
+   - ACADEMIC TRANSCRIPT & MODULE/ECTS FIELDS: When the Saved Academic Transcript is provided, USE IT actively to fill:
+     * CGPA, overall percentage, maximum possible grade (Nmax), minimum passing grade (Nmin), grading scale description, German Bavarian converted grade, total credits/credit hours, medium of instruction, student registration/roll number, and study/graduation dates.
+     * Subject / Module / Prerequisite Credit tables (e.g., German/EU Master's portals asking for completed Mathematics, Computer Science, Engineering, Lab, or Thesis courses, course codes, credit hours/ECTS, and grades): match exact courses, credits, and grades strictly from the Saved Academic Transcript!
    - When a field has "options" (select, custom-select, radio-group, or checkbox-group), ALWAYS choose the closest exact matching option string from "options" (including translated values like "Männlich" for Male on German forms or "Maschio" on Italian forms).
    - CIVILITY / SALUTATION / TITLE / GENDER (radio-group or select): Map student "gender" directly to the portal's civility/salutation option (e.g. Male -> "Mr" / "Monsieur" / "Herr" / "Signor"; Female -> "Mrs" / "Ms" / "Madame" / "Frau" / "Signora") with confidence="high".
    - SPLIT DATE DROPDOWNS (Day / Month / Year): When Date of Birth or Passport Expiry is split into separate Day, Month, and Year selects, ALWAYS fill ALL THREE selects using the exact option string from each select's "options" (for example Day -> "5" or "05", Month -> "October", Year -> "2003").
@@ -628,9 +719,9 @@ Strict Mapping & Writing Rules:
    - If a form splits country calling code and local phone number into two fields, split phone cleanly (e.g. "+92" and "3444245705").
    - Do NOT put open-ended essay / motivation / study-plan / visa-purpose questions in fieldMappings — put those in essayDrafts!
 3. OPEN-ENDED QUESTIONS & ESSAYS -> essayDrafts (Counselor Review Box):
-   - For any field where isEssay=true OR a textarea/prompt asking a qualitative question (e.g. "Why do you want to study this program?", "Describe your research experience / thesis", "Career goals", "Purpose of travel / study in Germany/Italy", "Additional achievements / scholarship justification"):
-     * Write a tailored, authentic first-person answer strictly grounded in the Student Profile JSON (degrees, CGPA, thesisTitle, publications, workExperience, skills, awards, volunteering, certifications).
-     * Never invent fictional employers, papers, or grades.
+   - For any field where isEssay=true OR a textarea/prompt asking a qualitative question (e.g. "Why do you want to study this program?", "List relevant coursework / modules / credits", "Describe your research experience / thesis", "Career goals", "Purpose of travel / study in Germany/Italy", "Additional achievements / scholarship justification"):
+     * Write a tailored, authentic first-person answer strictly grounded in the Student Profile JSON and Saved Academic Transcript (degrees, CGPA, exact completed courses/grades/credits, thesisTitle, publications, workExperience, skills, awards, volunteering, certifications).
+     * Never invent fictional employers, courses, papers, or grades.
      * Respect maxLength strictly if provided (leave a small buffer so it never gets truncated).
      * Write the answer in the language requested by the prompt (default English unless the portal explicitly asks for German/Italian/French).
      * Never place the same uid in both fieldMappings and essayDrafts.
@@ -870,6 +961,7 @@ const ANSWER_QUESTION_SCHEMA = {
 
 export async function answerPortalQuestionWithGemini(params: {
   extractedJson: ExtractedStudentProfile;
+  transcriptData?: ExtractedTranscriptData | null;
   fullName: string;
   questionLabel: string;
   surroundingText?: string;
@@ -884,6 +976,7 @@ export async function answerPortalQuestionWithGemini(params: {
   const ai = getGeminiClient();
   const model = getModelName();
   const mode: AnswerQuestionMode = params.mode || "default";
+  const transcriptBlock = formatTranscriptForGeminiPrompt(params.transcriptData);
 
   const modeDirectives: Record<AnswerQuestionMode, string> = {
     default:
@@ -906,7 +999,7 @@ export async function answerPortalQuestionWithGemini(params: {
         )} characters or fewer so it never overflows the portal box).`
       : "Keep length concise and appropriate to the portal prompt (typically 80–220 words for standard portal essay boxes, or 1–3 crisp sentences for short-answer boxes).";
 
-  const prompt = `Write or refine a response for a single international admissions, scholarship, or visa portal question using ONLY verified details from the student's profile.
+  const prompt = `Write or refine a response for a single international admissions, scholarship, or visa portal question using ONLY verified details from the student's profile and Saved Academic Transcript.
 
 Portal Context:
 - Page URL: ${params.pageUrl || "(not provided)"}
@@ -921,11 +1014,12 @@ ${params.customInstruction ? `- Additional Counselor Note: ${params.customInstru
 
 Verified Student Profile JSON (${params.fullName || params.extractedJson.fullName || "Applicant"}):
 ${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
-
+${transcriptBlock ? `\nSaved Academic Transcript (Full Courses, Credits/ECTS, Grades, Grading Scale & OCR Text):\n${transcriptBlock}\n` : ""}
 Rules:
-1. Ground every fact (degrees, university, CGPA, thesisTitle, publications, workExperience, awards, certifications, volunteering, language scores, skills) strictly in the Student Profile JSON. Never invent fictional grades, employers, or papers.
-2. If the question is in German, Italian, French, or another foreign language, include an English translation in "englishTranslation" and write the answer in English unless the prompt explicitly instructs replying in that local language.
-3. Return clean plain text ready to paste directly into a web form input (no markdown headings or bullet asterisks unless appropriate).`;
+1. Ground every fact (degrees, university, CGPA, grading scale, exact course titles/codes/credits/grades from the Saved Academic Transcript, thesisTitle, publications, workExperience, awards, certifications, volunteering, language scores, skills) strictly in the Student Profile JSON and Saved Academic Transcript. Never invent fictional grades, courses, employers, or papers.
+2. When the portal asks about prerequisite modules, subject credits/ECTS, specific course grades, or grading scale / German Bavarian conversion, cite the exact matching courses, credit hours, and grades directly from the Saved Academic Transcript.
+3. If the question is in German, Italian, French, or another foreign language, include an English translation in "englishTranslation" and write the answer in English unless the prompt explicitly instructs replying in that local language.
+4. Return clean plain text ready to paste directly into a web form input (no markdown headings or bullet asterisks unless appropriate).`;
 
   const interaction = await withRetry(() =>
     ai.interactions.create({
@@ -999,6 +1093,7 @@ const DRAFT_SOP_SCHEMA = {
 
 export async function draftSopWithGemini(params: {
   extractedJson: ExtractedStudentProfile;
+  transcriptData?: ExtractedTranscriptData | null;
   fullName: string;
   universityName?: string;
   programName?: string;
@@ -1010,6 +1105,7 @@ export async function draftSopWithGemini(params: {
 }): Promise<DraftSopResult> {
   const ai = getGeminiClient();
   const model = getModelName();
+  const transcriptBlock = formatTranscriptForGeminiPrompt(params.transcriptData);
 
   const prompt = `Draft a tailored, authentic Statement of Purpose / Letter of Motivation for an international university applicant being advised by Uni Help Consultants.
 
@@ -1024,12 +1120,12 @@ Target Application Context:
 
 Student Verified Profile JSON:
 ${JSON.stringify(compactProfileForPrompt(params.extractedJson))}
-
+${transcriptBlock ? `\nSaved Academic Transcript (Full Courses, Credits, Grades & Grading Scale):\n${transcriptBlock}\n` : ""}
 Drafting Guidelines:
 1. Write 450–650 words in crisp, formal academic prose (first person, ready for counselor and student review).
-2. Ground all academic credentials (mastersDegree, bachelorDegree, bachelorUniversity, cgpa, thesisTitle, mainSubjects, graduationYear, highSchool, matricSsc), publications, honoursAndAwards, certifications, conferencesAndSeminars, volunteering, skills, English/language scores, and workExperience strictly in the provided Student Profile JSON. Never invent fictional employers, publications, or grades.
+2. Ground all academic credentials (mastersDegree, bachelorDegree, bachelorUniversity, cgpa, thesisTitle, mainSubjects, graduationYear, highSchool, matricSsc), relevant high-performing coursework/subjects/credits from the Saved Academic Transcript, publications, honoursAndAwards, certifications, conferencesAndSeminars, volunteering, skills, English/language scores, and workExperience strictly in the provided Student Profile JSON and Saved Academic Transcript. Never invent fictional employers, courses, publications, or grades.
 3. Where specific university modules or research labs should be confirmed by the student before final submission, insert a clear bracketed placeholder like [Insert specific faculty/course interest] rather than fabricating facts.
-4. Structure cleanly: Opening motivation & fit for target program -> Academic background, thesis & research/publications -> Practical experience, awards & certifications -> Why this specific university & country -> Post-graduation career vision & closing.
+4. Structure cleanly: Opening motivation & fit for target program -> Academic background, relevant completed coursework from transcript, thesis & research/publications -> Practical experience, awards & certifications -> Why this specific university & country -> Post-graduation career vision & closing.
 5. Sign off with the student's fullName (${params.fullName || params.extractedJson.fullName || "Applicant"}).`;
 
   const interaction = await withRetry(() =>
