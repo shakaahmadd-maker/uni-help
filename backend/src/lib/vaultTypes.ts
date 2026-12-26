@@ -265,12 +265,12 @@ export function normalizeTranscriptData(raw: any): ExtractedTranscriptData | nul
   const rawOcrText =
     typeof raw.rawOcrText === "string" ? raw.rawOcrText.trim().slice(0, 14000) : "";
 
-  const sourceDocuments = Array.isArray(raw.sourceDocuments)
+  const sourceDocuments: string[] = Array.isArray(raw.sourceDocuments)
     ? Array.from(
-        new Set(
+        new Set<string>(
           raw.sourceDocuments
-            .map((s: any) => String(s || "").trim().slice(0, 180))
-            .filter(Boolean)
+            .map((s: unknown) => String(s || "").trim().slice(0, 180))
+            .filter((s: string) => s.length > 0)
         )
       ).slice(0, 20)
     : [];
@@ -295,7 +295,7 @@ export function normalizeTranscriptData(raw: any): ExtractedTranscriptData | nul
   );
   if (!hasAny) return null;
 
-  const extractedBy =
+  const extractedBy: ExtractedTranscriptData["extractedBy"] =
     raw.extractedBy === "gemini" ||
     raw.extractedBy === "quick-read" ||
     raw.extractedBy === "local-ocr" ||
