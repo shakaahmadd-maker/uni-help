@@ -13,6 +13,7 @@ import {
   CaseTimelineEntry,
   FollowUpReminder,
   VisaMilestones,
+  ExtractedTranscriptData,
   ExtensionTokenRecord,
   ExtensionReleaseRecord,
   MAX_EXTENSION_ZIP_BYTES,
@@ -26,6 +27,9 @@ import {
   normalizeTimelineEntry,
   normalizeVisaMilestones,
   normalizeFollowUp,
+  normalizeTranscriptData,
+  mergeTranscriptData,
+  applyTranscriptToProfileFields,
   sanitizeFileName,
   computeCoreReadiness,
   getVaultFileSizeBytes,
@@ -39,6 +43,7 @@ import {
   validateReleaseVersion,
   sanitizeContentDispositionName,
   sanitizeDocForClient,
+  sanitizeApplicationLogForCounselor,
   sanitizeProfileForClient,
   generateStudentPortalPin,
   hashStudentPortalPin,
@@ -54,11 +59,17 @@ import {
 } from "./backend/src/lib/vaultTypes.js";
 import {
   extractStudentProfileWithGemini,
+  extractTranscriptWithGemini,
   mapFormWithGemini,
   draftSopWithGemini,
   answerPortalQuestionWithGemini,
 } from "./backend/src/lib/geminiVault.js";
-import { quickReadStudentDocuments } from "./backend/src/lib/lightweightCvReader.js";
+import {
+  quickReadStudentDocuments,
+  isTranscriptLikeDoc,
+  isCvLikeDoc,
+  QuickReadMode,
+} from "./backend/src/lib/lightweightCvReader.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -313,6 +324,7 @@ function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
         .filter((t): t is CaseTimelineEntry => Boolean(t))
     : [];
   const followUp = normalizeFollowUp(profile.followUp);
+  const transcriptData = normalizeTranscriptData(profile.transcriptData);
 
   return sanitizeProfileForClient({
     ...profile,
@@ -323,6 +335,7 @@ function enrichLocalProfile(profile: VaultProfileRecord): VaultProfileRecord {
     visaMilestones,
     timeline,
     followUp,
+    transcriptData,
     readiness: computeCoreReadiness(docs, naDocTypes, customDocSlots),
     portalAccess: {
       hasPin: Boolean(profile.portalPinHash),
@@ -344,6 +357,7 @@ function upsertLocalProfile(params: {
   visaMilestones?: VisaMilestones;
   timeline?: CaseTimelineEntry[];
   followUp?: FollowUpReminder | null;
+  transcriptData?: ExtractedTranscriptData | null;
   status?: "draft" | "verified";
 }): VaultProfileRecord {
   const db = readFallbackVaultDb();
@@ -392,6 +406,10 @@ function upsertLocalProfile(params: {
         params.followUp !== undefined
           ? normalizeFollowUp(params.followUp)
           : normalizeFollowUp(cur.followUp),
+      transcriptData:
+        params.transcriptData !== undefined
+          ? normalizeTranscriptData(params.transcriptData)
+          : normalizeTranscriptData(cur.transcriptData),
       status: params.status || cur.status,
       updatedAt: now,
     };
@@ -419,6 +437,7 @@ function upsertLocalProfile(params: {
       .map((t) => normalizeTimelineEntry(t))
       .filter((t): t is CaseTimelineEntry => Boolean(t)),
     followUp: normalizeFollowUp(params.followUp),
+    transcriptData: normalizeTranscriptData(params.transcriptData),
     status: params.status === "verified" ? "verified" : "draft",
     updatedAt: now,
     documents: [],
@@ -1328,6 +1347,11 @@ app.patch(
         typeof req.body?.portalType === "string" && req.body.portalType.trim()
           ? req.body.portalType.trim().slice(0, 80)
           : undefined;
+      const cleanPortalUsername =
+        req.body?.portalUsername !== undefined
+          ? String(req.body.portalUsername).trim().slice(0, 200)
+          : undefined;
+      const hasPasswordUpdate = req.body?.portalPassword !== undefined;
       let changed = 0;
       target.applicationLogs = logs.map((l) => {
         if (!idSet.has(l.id)) return l;
@@ -1336,11 +1360,15 @@ app.patch(
           ...l,
           ...(cleanPortalUrl !== undefined ? { portalUrl: cleanPortalUrl } : {}),
           ...(cleanPortalType ? { portalType: cleanPortalType } : {}),
+          ...(cleanPortalUsername !== undefined ? { portalUsername: cleanPortalUsername } : {}),
+          ...(hasPasswordUpdate ? { portalPassword: String(req.body.portalPassword) } : {}),
         });
       });
       if (changed > 0) {
         tlStudentVisible = false;
-        tlText = `Saved application portal${cleanPortalType ? ` (${cleanPortalType})` : ""} link for ${changed} selected program${changed > 1 ? "s" : ""}.`;
+        const credNote =
+          hasPasswordUpdate || cleanPortalUsername !== undefined ? " & login details" : "";
+        tlText = `Saved application portal${cleanPortalType ? ` (${cleanPortalType})` : ""} link${credNote} for ${changed} selected program${changed > 1 ? "s" : ""}.`;
       }
     } else if (req.body?.status) {
       const nextStatus = normalizeApplicationStatus(req.body.status);
@@ -1402,9 +1430,26 @@ app.patch(
       req.body?.status !== undefined
         ? normalizeApplicationStatus(req.body.status)
         : current.status;
+    const body = req.body || {};
+    const patchFields: Record<string, any> = {};
+    for (const key of [
+      "university",
+      "program",
+      "country",
+      "intake",
+      "portalType",
+      "portalUrl",
+      "portalUsername",
+      "portalPassword",
+      "forwardedDate",
+      "deadline",
+      "notes",
+    ]) {
+      if (body[key] !== undefined) patchFields[key] = body[key];
+    }
     const updated = normalizeApplicationLogEntry({
       ...current,
-      ...(req.body || {}),
+      ...patchFields,
       id: current.id,
       appliedAt: current.appliedAt,
       status: nextStatus,
@@ -1645,22 +1690,71 @@ app.post(
         }
       }
 
-      const extractedJson = await extractStudentProfileWithGemini(
-        docsWithBuffers,
-        profile.extractedJson
-      );
+      const rawMode = String(req.body?.mode || "all").toLowerCase();
+      const mode =
+        rawMode === "cv" || rawMode === "transcript" || rawMode === "cv_and_transcript"
+          ? rawMode
+          : "all";
+      const transcriptDocs = docsWithBuffers.filter((d) => isTranscriptLikeDoc(d));
+      const cvDocs = docsWithBuffers.filter((d) => isCvLikeDoc(d));
+      const targetDocs =
+        mode === "transcript"
+          ? transcriptDocs
+          : mode === "cv"
+          ? cvDocs
+          : mode === "cv_and_transcript"
+          ? [...cvDocs, ...transcriptDocs]
+          : docsWithBuffers;
+
+      if (targetDocs.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: "NO_MATCHING_DOCUMENTS",
+            message:
+              mode === "transcript"
+                ? "Upload an Academic Transcript or Degree/Marksheet first before running Transcript OCR."
+                : mode === "cv"
+                ? "Upload a CV first before running CV OCR."
+                : "Upload a CV or Academic Transcript first.",
+          },
+        });
+      }
+
+      let extractedJson = normalizeExtractedJson(profile.extractedJson || {});
+      if (mode !== "transcript") {
+        extractedJson = await extractStudentProfileWithGemini(targetDocs, profile.extractedJson);
+      }
+
+      let nextTranscript = normalizeTranscriptData(profile.transcriptData);
+      let transcriptExtracted = false;
+      if ((mode === "all" || mode === "transcript" || mode === "cv_and_transcript") && transcriptDocs.length > 0) {
+        const geminiTranscript = await extractTranscriptWithGemini(transcriptDocs, nextTranscript);
+        if (geminiTranscript) {
+          nextTranscript = geminiTranscript;
+          transcriptExtracted = true;
+          extractedJson = applyTranscriptToProfileFields(extractedJson, nextTranscript, mode === "transcript");
+        }
+      }
+
       const updated = upsertLocalProfile({
         studentId: profile.studentId,
         fullName: extractedJson.fullName || profile.fullName,
         email: extractedJson.email || profile.email,
         phone: extractedJson.phone || profile.phone,
         extractedJson,
+        transcriptData: nextTranscript,
         status: "draft",
       });
 
       return res.json({
         success: true,
-        data: { profile: updated, documentsProcessed: docsWithBuffers.length },
+        data: {
+          profile: updated,
+          documentsProcessed: targetDocs.length,
+          transcriptExtracted,
+          transcriptCoursesCount: nextTranscript?.courses?.length || 0,
+        },
       });
     } catch (err: any) {
       console.error("[VaultExtract] Gemini error:", err);
@@ -1683,6 +1777,11 @@ app.post(
     try {
       const id = decodeURIComponent(String(req.params.id || "")).trim();
       const overwrite = Boolean(req.body?.overwrite);
+      const rawMode = String(req.body?.mode || "cv_and_transcript").toLowerCase();
+      const mode: QuickReadMode =
+        rawMode === "cv" || rawMode === "transcript" ? rawMode : "cv_and_transcript";
+      const useAiForScannedTranscript = req.body?.useAiForScannedTranscript !== false;
+
       const db = readFallbackVaultDb();
       const profile = db.profiles.find((p) => p.id === id || p.studentId === id);
       if (!profile) {
@@ -1696,7 +1795,7 @@ app.post(
           success: false,
           error: {
             code: "NO_DOCUMENTS",
-            message: "Upload a CV or PDF/DOCX document first to auto-read profile details.",
+            message: "Upload a CV or Academic Transcript first to auto-read profile details.",
           },
         });
       }
@@ -1716,13 +1815,53 @@ app.post(
         }
       }
 
-      const result = quickReadStudentDocuments(docsWithBuffers, profile.extractedJson, { overwrite });
+      const result = quickReadStudentDocuments(docsWithBuffers, profile.extractedJson, {
+        overwrite,
+        mode,
+        existingTranscript: normalizeTranscriptData(profile.transcriptData),
+      });
+
+      let finalProfile = result.extractedProfile;
+      let finalTranscript = result.transcriptData;
+      let transcriptExtracted = result.transcriptExtracted;
+      let usedGeminiForTranscript = false;
+      let documentsProcessed = result.documentsProcessed;
+
+      const needsTranscriptOcr =
+        (mode === "transcript" || mode === "cv_and_transcript") &&
+        useAiForScannedTranscript &&
+        Boolean(process.env.GEMINI_API_KEY?.trim()) &&
+        (result.skippedScannedTranscripts.length > 0 ||
+          (!transcriptExtracted && docsWithBuffers.some((d) => isTranscriptLikeDoc(d))));
+
+      if (needsTranscriptOcr) {
+        const ocrTargets =
+          result.skippedScannedTranscripts.length > 0
+            ? result.skippedScannedTranscripts
+            : docsWithBuffers.filter((d) => isTranscriptLikeDoc(d));
+        if (ocrTargets.length > 0) {
+          try {
+            const geminiTranscript = await extractTranscriptWithGemini(ocrTargets, finalTranscript);
+            if (geminiTranscript) {
+              finalTranscript = mergeTranscriptData(finalTranscript, geminiTranscript, overwrite);
+              finalProfile = applyTranscriptToProfileFields(finalProfile, finalTranscript, overwrite);
+              transcriptExtracted = true;
+              usedGeminiForTranscript = true;
+              documentsProcessed += result.skippedScannedTranscripts.length;
+            }
+          } catch (ocrErr: any) {
+            console.warn("[VaultQuickRead] Gemini scanned transcript fallback skipped:", ocrErr?.message);
+          }
+        }
+      }
+
       const updated = upsertLocalProfile({
         studentId: profile.studentId,
-        fullName: result.extractedProfile.fullName || profile.fullName,
-        email: result.extractedProfile.email || profile.email,
-        phone: result.extractedProfile.phone || profile.phone,
-        extractedJson: result.extractedProfile,
+        fullName: finalProfile.fullName || profile.fullName,
+        email: finalProfile.email || profile.email,
+        phone: finalProfile.phone || profile.phone,
+        extractedJson: finalProfile,
+        transcriptData: finalTranscript,
         status: profile.status,
       });
 
@@ -1730,10 +1869,18 @@ app.post(
         success: true,
         data: {
           profile: updated,
-          documentsProcessed: result.documentsProcessed,
-          fieldsExtracted: result.fieldsExtracted,
+          documentsProcessed,
+          fieldsExtracted: result.fieldsExtracted + (usedGeminiForTranscript ? 1 : 0),
           fieldsUpdated: result.fieldsUpdated,
-          skippedScannedFiles: result.skippedScannedFiles,
+          skippedScannedFiles: usedGeminiForTranscript
+            ? result.skippedScannedFiles.filter(
+                (f) => !result.skippedScannedTranscripts.some((t) => t.fileName === f)
+              )
+            : result.skippedScannedFiles,
+          transcriptExtracted,
+          transcriptCoursesCount: finalTranscript?.courses?.length || 0,
+          usedGeminiForTranscript,
+          mode,
         },
       });
     } catch (err: any) {
@@ -1746,6 +1893,50 @@ app.post(
         },
       });
     }
+  }
+);
+
+app.put(
+  "/api/admin/vault/:id/transcript",
+  requireAdminSession,
+  (req: Request, res: Response) => {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const db = readFallbackVaultDb();
+    const profile = db.profiles.find((p) => p.id === id || p.studentId === id);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+
+    const rawTranscript = req.body?.transcriptData;
+    const syncToProfile = req.body?.syncToProfile !== false;
+    const normalizedTranscript =
+      rawTranscript === null
+        ? null
+        : normalizeTranscriptData({
+            ...rawTranscript,
+            extractedBy: rawTranscript?.extractedBy || "manual",
+            extractedAt: new Date().toISOString(),
+          });
+
+    const nextExtracted =
+      syncToProfile && normalizedTranscript
+        ? applyTranscriptToProfileFields(profile.extractedJson, normalizedTranscript, false)
+        : profile.extractedJson;
+
+    const updated = upsertLocalProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: nextExtracted,
+      transcriptData: normalizedTranscript,
+      status: profile.status,
+    });
+
+    return res.json({ success: true, data: updated });
   }
 );
 
@@ -2433,6 +2624,7 @@ extRouter.get("/students/:id", requireExtensionBearer, (req: Request, res: Respo
     readiness: profile.readiness,
     naDocTypes: profile.naDocTypes || [],
     applicationLogs: profile.applicationLogs || [],
+    transcriptData: profile.transcriptData || null,
     extractedJson: profile.extractedJson,
     documents: profile.documents.map((doc) => ({
       id: doc.id,
@@ -2686,7 +2878,7 @@ extRouter.post(
     writeFallbackVaultDb(db);
     return res.status(201).json({
       success: true,
-      applicationLogs: target.applicationLogs,
+      applicationLogs: (target.applicationLogs || []).map(sanitizeApplicationLogForCounselor),
     });
   }
 );

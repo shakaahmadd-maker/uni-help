@@ -1,9 +1,16 @@
 import zlib from "zlib";
 import {
   ExtractedStudentProfile,
+  ExtractedTranscriptData,
+  TranscriptCourseEntry,
   EMPTY_EXTRACTED_PROFILE,
   normalizeExtractedJson,
+  normalizeTranscriptData,
+  mergeTranscriptData,
+  applyTranscriptToProfileFields,
 } from "./vaultTypes.js";
+
+export type QuickReadMode = "cv" | "transcript" | "cv_and_transcript";
 
 export interface QuickReadDocumentInput {
   docType: string;
@@ -14,10 +21,14 @@ export interface QuickReadDocumentInput {
 
 export interface QuickReadResult {
   extractedProfile: ExtractedStudentProfile;
+  transcriptData: ExtractedTranscriptData | null;
+  transcriptExtracted: boolean;
   documentsProcessed: number;
   fieldsExtracted: number;
   fieldsUpdated: string[];
   skippedScannedFiles: string[];
+  skippedScannedTranscripts: QuickReadDocumentInput[];
+  mode: QuickReadMode;
 }
 
 // ============================================================
@@ -1160,46 +1171,424 @@ export function parseCvTextToProfile(rawText: string): Partial<ExtractedStudentP
 }
 
 // ============================================================
-// 4. PUBLIC QUICK-READ ORCHESTRATOR FOR VAULT DOCUMENTS
+// 4. DEDICATED ACADEMIC TRANSCRIPT PARSER (FOR APPLICATION FORWARDING)
+// ============================================================
+export function isTranscriptLikeDoc(doc: { docType?: string; fileName?: string }): boolean {
+  const upperType = String(doc.docType || "").toUpperCase();
+  if (
+    upperType === "TRANSCRIPT" ||
+    upperType === "DEGREE" ||
+    upperType === "MATRIC_SSC" ||
+    upperType === "INTER_HSSC"
+  ) {
+    return true;
+  }
+  const lowerName = String(doc.fileName || "").toLowerCase();
+  return /\b(transcript|marksheet|mark\s*sheet|dmc|grade\s*sheet|academic\s*record|detailed\s*marks)\b/.test(
+    lowerName
+  );
+}
+
+export function isCvLikeDoc(doc: { docType?: string; fileName?: string }): boolean {
+  const upperType = String(doc.docType || "").toUpperCase();
+  if (upperType === "CV") return true;
+  const lowerName = String(doc.fileName || "").toLowerCase();
+  return /\b(cv|resume|curriculum\s*vitae|europass)\b/.test(lowerName);
+}
+
+function isCourseNoiseLine(line: string): boolean {
+  const lower = line.toLowerCase();
+  return (
+    /^(course\s*code|subject\s*code|sr\.?\s*no|s\.?\s*no|code\s+course|code\s+title|subject\s+title|total\s+credit|semester\s+gpa|cumulative\s+gpa|sgpa|cgpa|gpa\s*:|page\s+\d+|printed\s+on|controller\s+of\s+examinations|registrar|verified\s+by|grading\s+scale|grade\s+point\s+average|official\s+transcript)/i.test(
+      lower
+    ) ||
+    /\b(sgpa|cgpa|total\s+credits?\s*earned|credit\s*hours?\s*earned|cumulative\s+grade)\b/i.test(
+      lower
+    )
+  );
+}
+
+export function parseTranscriptText(
+  rawText: string,
+  fileName?: string
+): ExtractedTranscriptData | null {
+  if (!rawText || rawText.trim().length < 30) return null;
+
+  const lines = rawText
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+
+  let institution = "";
+  let degreeTitle = "";
+  let major = "";
+  let studentRegNo = "";
+  let studyDates = "";
+  let graduationDate = "";
+  let overallCgpa = "";
+  let overallPercentage = "";
+  let maxGrade = "";
+  let minPassingGrade = "";
+  let gradingSystem = "";
+  let totalCredits = "";
+  let mediumOfInstruction = "";
+
+  // 1. Institution detection (top header lines first)
+  for (const line of lines.slice(0, 18)) {
+    if (
+      !institution &&
+      /\b(university|institute\s+of|college\s+of|polytechnic|hochschule|universit[aä]t|school\s+of\s+engineering|board\s+of\s+intermediate)\b/i.test(
+        line
+      ) &&
+      line.length <= 130 &&
+      !/^(official\s+transcript|transcript\s+of\s+records|student\s+name|program)/i.test(line)
+    ) {
+      institution = line.replace(/^(institution|university)\s*[:\-–]\s*/i, "").trim();
+      break;
+    }
+  }
+
+  // 2. Key-value header lines across the document
+  for (const line of lines) {
+    if (!institution) {
+      const m = line.match(/^(?:university|institution|awarding\s+institution)\s*[:\-–]\s*(.+)$/i);
+      if (m && m[1].trim().length >= 4) institution = m[1].trim();
+    }
+    if (!degreeTitle) {
+      const m = line.match(
+        /^(?:degree(?:\s+title|\s+awarded|\s+program)?|program(?:me)?(?:\s+of\s+study)?|qualification|faculty\s*\/\s*program)\s*[:\-–]\s*(.+)$/i
+      );
+      if (m && m[1].trim().length >= 2) {
+        degreeTitle = m[1].trim();
+      } else if (
+        /\b(bachelor\s+of\s+[a-z\s&]+|master\s+of\s+[a-z\s&]+|b\.?\s*s\.?\s+(?:in\s+)?[a-z\s&]+|m\.?\s*sc\.?\s+(?:in\s+)?[a-z\s&]+|m\.?\s*phil\.?\s+(?:in\s+)?[a-z\s&]+|b\.?\s*sc\.?\s+(?:in\s+)?[a-z\s&]+)\b/i.test(
+          line
+        ) &&
+        line.length <= 110
+      ) {
+        const dm = line.match(
+          /\b((?:bachelor|master)\s+of\s+[A-Za-z][A-Za-z\s&(),-]{2,70}|(?:BS|B\.Sc\.?|MSc|M\.Sc\.?|M\.Phil\.?|BBA|MBA|B\.E\.?)\s+(?:in\s+)?[A-Za-z][A-Za-z\s&(),-]{2,60})/i
+        );
+        if (dm) degreeTitle = dm[1].trim();
+      }
+    }
+    if (!major) {
+      const m = line.match(/^(?:major|specialization|discipline|field\s+of\s+study|department)\s*[:\-–]\s*(.+)$/i);
+      if (m && m[1].trim().length >= 2) major = m[1].trim();
+    }
+    if (!studentRegNo) {
+      const m = line.match(
+        /(?:registration\s*(?:no\.?|number)|reg\.?\s*no\.?|roll\s*(?:no\.?|number)|student\s*id|enrolment\s*no\.?|matriculation\s*no\.?)\s*[:\-–#]?\s*([A-Z0-9][A-Z0-9\/\-_.]{3,40})/i
+      );
+      if (m) studentRegNo = m[1].trim();
+    }
+    if (!studyDates) {
+      const m = line.match(
+        /(?:session|duration|study\s*period|academic\s*session|dates?\s+of\s+attendance)\s*[:\-–]\s*([A-Za-z0-9\s,\-–\/]{4,60})/i
+      );
+      if (m) studyDates = m[1].trim();
+    }
+    if (!graduationDate) {
+      const m = line.match(
+        /(?:date\s+of\s+(?:graduation|award|completion|issue)|conferred\s+on|graduated\s+on|completion\s+date)\s*[:\-–]\s*([A-Za-z0-9\s,\-\/]{4,40})/i
+      );
+      if (m) graduationDate = m[1].trim();
+    }
+    if (!mediumOfInstruction) {
+      const m = line.match(/(?:medium\s+of\s+instruction|language\s+of\s+instruction)\s*[:\-–]\s*([A-Za-z\s()\/-]{3,50})/i);
+      if (m) mediumOfInstruction = m[1].trim();
+    }
+  }
+
+  // 3. CGPA / Percentage / Credits / Scale extraction across full text
+  const cgpaMatch = rawText.match(
+    /(?:cumulative\s+gpa|overall\s+cgpa|final\s+cgpa|cgpa|cumulative\s+grade\s+point\s+average)\s*[:\-–=]?\s*(\d\.\d{1,3})(?:\s*(?:\/|out\s+of)\s*(\d(?:\.\d{1,2})?))?/i
+  );
+  if (cgpaMatch) {
+    overallCgpa = cgpaMatch[1];
+    if (cgpaMatch[2]) maxGrade = cgpaMatch[2];
+  } else {
+    const slashGpa = rawText.match(/\b([234]\.\d{1,2})\s*(?:\/|out\s+of)\s*(4\.0{0,2}|5\.0{0,2})\b/i);
+    if (slashGpa) {
+      overallCgpa = slashGpa[1];
+      maxGrade = slashGpa[2];
+    }
+  }
+
+  const pctMatch = rawText.match(
+    /(?:overall\s+percentage|percentage|aggregate|marks\s+obtained\s*%?)\s*[:\-–=]?\s*(\d{2,3}(?:\.\d{1,2})?)\s*%/i
+  );
+  if (pctMatch) {
+    overallPercentage = `${pctMatch[1]}%`;
+  }
+
+  const creditsMatch = rawText.match(
+    /(?:total\s+(?:credit\s*hours?|credits?|ects)(?:\s+earned|\s+completed)?|credits?\s+completed|credit\s*hours?\s+earned)\s*[:\-–=]?\s*(\d{2,3}(?:\.\d)?)\s*(?:credit\s*hours?|credits?|cr\.?\s*hrs?\.?|ects)?/i
+  );
+  if (creditsMatch) {
+    const unit = /ects/i.test(creditsMatch[0]) ? "ECTS" : "Credit Hours";
+    totalCredits = `${creditsMatch[1]} ${unit}`;
+  }
+
+  const maxScaleMatch = rawText.match(/(?:max(?:imum)?\s*(?:gpa|grade|cgpa)|scale\s+of)\s*[:\-–=]?\s*(\d(?:\.\d{1,2})?|100)/i);
+  if (!maxGrade && maxScaleMatch) maxGrade = maxScaleMatch[1];
+
+  const minPassMatch = rawText.match(/(?:min(?:imum)?\s*pass(?:ing)?\s*(?:gpa|grade|marks|cgpa)?)\s*[:\-–=]?\s*(\d(?:\.\d{1,2})?|\d{2}%?)/i);
+  if (minPassMatch) minPassingGrade = minPassMatch[1];
+
+  if (!maxGrade && overallCgpa) {
+    const num = parseFloat(overallCgpa);
+    if (num <= 4.0) {
+      maxGrade = "4.0";
+      if (!minPassingGrade) minPassingGrade = "2.0";
+      gradingSystem = "4.0 GPA Scale";
+    } else if (num <= 5.0) {
+      maxGrade = "5.0";
+      gradingSystem = "5.0 GPA Scale";
+    }
+  } else if (!gradingSystem && maxGrade) {
+    gradingSystem = maxGrade === "100" ? "Percentage (0–100%)" : `${maxGrade} GPA Scale`;
+  } else if (!gradingSystem && overallPercentage) {
+    maxGrade = maxGrade || "100";
+    minPassingGrade = minPassingGrade || "50";
+    gradingSystem = "Percentage (0–100%)";
+  }
+
+  // 4. Course-by-course extraction
+  const courses: TranscriptCourseEntry[] = [];
+  let currentSemester = "";
+  let totalParsedCredits = 0;
+
+  for (const line of lines) {
+    // Detect semester / term heading
+    const semMatch = line.match(
+      /^(?:(semester|term|year|part|session)\s*[-:#]?\s*(\d+|[IVX]+|one|two|three|four|five|six|seven|eight|first|second|third|fourth|fifth|sixth|seventh|eighth)|\b(fall|spring|summer|winter)\s+(?:semester\s+)?(20\d{2}|19\d{2})|(first|second|third|fourth|fifth|sixth|seventh|eighth|1st|2nd|3rd|[4-8]th)\s+semester)\b/i
+    );
+    if (semMatch && line.length <= 65 && !/[A-Z]{2,5}[\s-]?\d{3,4}/.test(line)) {
+      currentSemester = line.replace(/[:\-–]+$/, "").trim();
+      continue;
+    }
+
+    if (isCourseNoiseLine(line)) continue;
+
+    // Pattern A: Course Code + Title + Credits + Grade/Marks
+    // e.g. "CS-101 Introduction to Computing 3.0 A 88" or "MATH 204 Linear Algebra 3 B+"
+    const codeRow = line.match(
+      /^([A-Z]{2,6}[\s-]?\d{2,4}[A-Z]?)\s+([A-Za-z][A-Za-z0-9\s&(),\/\-:+.]{2,95}?)\s+(\d(?:\.\d)?(?:\s*(?:cr|hrs|ects))?)\s+([A-F][+\-]?|\d(?:\.\d{1,2})|\d{2,3}(?:\.\d{1,2})?%?)(?:\s+(\d{1,3}(?:\.\d{1,2})?%?|[A-F][+\-]?|\d\.\d{1,2}))?$/i
+    );
+    if (codeRow) {
+      const code = codeRow[1].trim();
+      const title = codeRow[2].trim().replace(/[\-–|]+$/, "").trim();
+      const credits = codeRow[3].replace(/\s*(?:cr|hrs|ects)$/i, "").trim();
+      const col4 = codeRow[4].trim();
+      const col5 = (codeRow[5] || "").trim();
+      let grade = "";
+      let marks = "";
+      if (/^[A-F][+\-]?$/i.test(col4)) {
+        grade = col4.toUpperCase();
+        marks = col5;
+      } else if (/^[A-F][+\-]?$/i.test(col5)) {
+        marks = col4;
+        grade = col5.toUpperCase();
+      } else if (col4.includes("%") || (parseFloat(col4) > 5 && parseFloat(col4) <= 100)) {
+        marks = col4;
+        grade = col5;
+      } else {
+        grade = col4;
+        marks = col5;
+      }
+      const crNum = parseFloat(credits);
+      if (Number.isFinite(crNum) && crNum > 0 && crNum <= 20) totalParsedCredits += crNum;
+      courses.push({
+        id: `crs_${courses.length + 1}`,
+        semester: currentSemester || undefined,
+        courseCode: code,
+        courseTitle: title,
+        credits,
+        grade: grade || undefined,
+        marks: marks || undefined,
+      });
+      continue;
+    }
+
+    // Pattern B: Pipe/Tab-delimited row: "Title | Credits | Grade" or "Code | Title | Credits | Grade"
+    if (line.includes("|") || line.includes("\t")) {
+      const parts = line
+        .split(/[|\t]+/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length >= 3 && parts.length <= 6) {
+        const hasCodeFirst = /^[A-Z]{2,6}[\s-]?\d{2,4}[A-Z]?$/i.test(parts[0]);
+        const code = hasCodeFirst ? parts[0] : "";
+        const title = hasCodeFirst ? parts[1] : parts[0];
+        const rest = hasCodeFirst ? parts.slice(2) : parts.slice(1);
+        if (title && /[A-Za-z]{3,}/.test(title) && !isCourseNoiseLine(title)) {
+          const credits = rest.find((r) => /^\d{1,2}(?:\.\d)?$/.test(r) && parseFloat(r) <= 15) || "";
+          const grade = rest.find((r) => /^[A-F][+\-]?$/i.test(r)) || "";
+          const marks =
+            rest.find((r) => r !== credits && r !== grade && /\d/.test(r)) || "";
+          if (credits || grade || marks) {
+            const crNum = parseFloat(credits);
+            if (Number.isFinite(crNum) && crNum > 0 && crNum <= 20) totalParsedCredits += crNum;
+            courses.push({
+              id: `crs_${courses.length + 1}`,
+              semester: currentSemester || undefined,
+              courseCode: code || undefined,
+              courseTitle: title,
+              credits: credits || undefined,
+              grade: grade ? grade.toUpperCase() : undefined,
+              marks: marks || undefined,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (!totalCredits && totalParsedCredits > 0) {
+    totalCredits = `${Number.isInteger(totalParsedCredits) ? totalParsedCredits : totalParsedCredits.toFixed(1)} Credit Hours`;
+  }
+
+  return normalizeTranscriptData({
+    institution,
+    degreeTitle,
+    major,
+    studentRegNo,
+    studyDates,
+    graduationDate,
+    overallCgpa,
+    overallPercentage,
+    maxGrade,
+    minPassingGrade,
+    gradingSystem,
+    totalCredits,
+    mediumOfInstruction,
+    sourceDocuments: fileName ? [fileName] : [],
+    extractedBy: "quick-read",
+    extractedAt: new Date().toISOString(),
+    courses,
+  });
+}
+
+// ============================================================
+// 5. PUBLIC QUICK-READ ORCHESTRATOR FOR VAULT DOCUMENTS
 // ============================================================
 export function quickReadStudentDocuments(
   docs: QuickReadDocumentInput[],
   existingProfile?: Partial<ExtractedStudentProfile>,
-  options?: { overwrite?: boolean }
+  options?: {
+    overwrite?: boolean;
+    mode?: QuickReadMode;
+    existingTranscript?: ExtractedTranscriptData | null;
+  }
 ): QuickReadResult {
   const overwrite = Boolean(options?.overwrite);
+  const mode: QuickReadMode =
+    options?.mode === "cv" || options?.mode === "transcript"
+      ? options.mode
+      : "cv_and_transcript";
   const base = normalizeExtractedJson(existingProfile || {});
   const mergedExtracted: Partial<ExtractedStudentProfile> = {};
   const skippedScannedFiles: string[] = [];
+  const skippedScannedTranscripts: QuickReadDocumentInput[] = [];
   let documentsProcessed = 0;
 
-  // Process CVs first so their rich structured fields take priority, then other readable text docs
-  const orderedDocs = [...docs].sort((a, b) => {
-    const aIsCv = String(a.docType).toUpperCase() === "CV" ? 0 : 1;
-    const bIsCv = String(b.docType).toUpperCase() === "CV" ? 0 : 1;
-    return aIsCv - bIsCv;
-  });
+  let mergedTranscript: ExtractedTranscriptData | null = normalizeTranscriptData(
+    options?.existingTranscript
+  );
+  let transcriptExtracted = false;
 
-  for (const doc of orderedDocs) {
-    const text = extractRawTextFromDocument(doc);
-    if (!text || text.replace(/\s+/g, "").length < 40) {
-      skippedScannedFiles.push(doc.fileName);
-      continue;
+  const cvDocs: QuickReadDocumentInput[] = [];
+  const transcriptDocs: QuickReadDocumentInput[] = [];
+  const otherDocs: QuickReadDocumentInput[] = [];
+
+  for (const doc of docs) {
+    if (isTranscriptLikeDoc(doc)) {
+      transcriptDocs.push(doc);
+    } else if (isCvLikeDoc(doc)) {
+      cvDocs.push(doc);
+    } else {
+      otherDocs.push(doc);
     }
+  }
 
-    documentsProcessed++;
-    const parsed = parseCvTextToProfile(text);
-    for (const key of Object.keys(EMPTY_EXTRACTED_PROFILE) as Array<keyof ExtractedStudentProfile>) {
-      const incoming = parsed[key];
-      if (typeof incoming === "string" && incoming.trim().length > 0) {
-        if (!mergedExtracted[key]) {
+  // 1. Read CV (and supporting non-transcript text docs) when mode includes CV
+  if (mode === "cv" || mode === "cv_and_transcript") {
+    const targetCvDocs = [...cvDocs, ...otherDocs];
+    for (const doc of targetCvDocs) {
+      const text = extractRawTextFromDocument(doc);
+      if (!text || text.replace(/\s+/g, "").length < 40) {
+        skippedScannedFiles.push(doc.fileName);
+        continue;
+      }
+      documentsProcessed++;
+      const parsed = parseCvTextToProfile(text);
+      for (const key of Object.keys(EMPTY_EXTRACTED_PROFILE) as Array<keyof ExtractedStudentProfile>) {
+        const incoming = parsed[key];
+        if (typeof incoming === "string" && incoming.trim().length > 0) {
+          if (!mergedExtracted[key]) {
+            mergedExtracted[key] = incoming.trim();
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Read Transcript & Academic records when mode includes Transcript
+  if (mode === "transcript" || mode === "cv_and_transcript") {
+    // Prioritize explicit TRANSCRIPT documents before DEGREE / HSSC / SSC
+    const orderedTranscriptDocs = [...transcriptDocs].sort((a, b) => {
+      const rank = (d: QuickReadDocumentInput) => {
+        const t = String(d.docType || "").toUpperCase();
+        if (t === "TRANSCRIPT") return 0;
+        if (t === "DEGREE") return 1;
+        if (t === "INTER_HSSC") return 2;
+        if (t === "MATRIC_SSC") return 3;
+        return 4;
+      };
+      return rank(a) - rank(b);
+    });
+
+    for (const doc of orderedTranscriptDocs) {
+      const text = extractRawTextFromDocument(doc);
+      if (!text || text.replace(/\s+/g, "").length < 40) {
+        skippedScannedFiles.push(doc.fileName);
+        skippedScannedTranscripts.push(doc);
+        continue;
+      }
+      documentsProcessed++;
+      const parsedTranscript = parseTranscriptText(text, doc.fileName);
+      if (parsedTranscript) {
+        transcriptExtracted = true;
+        mergedTranscript = mergeTranscriptData(mergedTranscript, parsedTranscript, overwrite);
+      }
+      // Also extract any general education/contact fields present on the academic document
+      const parsedProfile = parseCvTextToProfile(text);
+      for (const key of [
+        "bachelorDegree",
+        "bachelorUniversity",
+        "bachelorDates",
+        "cgpa",
+        "graduationYear",
+        "creditHours",
+        "mainSubjects",
+        "mastersDegree",
+        "mastersUniversity",
+        "mastersCgpa",
+        "mastersDates",
+        "highSchool",
+        "matricSsc",
+      ] as Array<keyof ExtractedStudentProfile>) {
+        const incoming = parsedProfile[key];
+        if (typeof incoming === "string" && incoming.trim().length > 0 && !mergedExtracted[key]) {
           mergedExtracted[key] = incoming.trim();
         }
       }
     }
   }
 
-  const finalProfile: ExtractedStudentProfile = { ...base };
+  let finalProfile: ExtractedStudentProfile = { ...base };
   const fieldsUpdated: string[] = [];
 
   for (const key of Object.keys(EMPTY_EXTRACTED_PROFILE) as Array<keyof ExtractedStudentProfile>) {
@@ -1214,11 +1603,25 @@ export function quickReadStudentDocuments(
     }
   }
 
+  if (mergedTranscript) {
+    const beforeSnapshot = { ...finalProfile };
+    finalProfile = applyTranscriptToProfileFields(finalProfile, mergedTranscript, overwrite);
+    for (const key of Object.keys(EMPTY_EXTRACTED_PROFILE) as Array<keyof ExtractedStudentProfile>) {
+      if (beforeSnapshot[key] !== finalProfile[key] && !fieldsUpdated.includes(key)) {
+        fieldsUpdated.push(key);
+      }
+    }
+  }
+
   return {
     extractedProfile: normalizeExtractedJson(finalProfile),
+    transcriptData: mergedTranscript,
+    transcriptExtracted,
     documentsProcessed,
-    fieldsExtracted: Object.keys(mergedExtracted).length,
+    fieldsExtracted: Object.keys(mergedExtracted).length + (transcriptExtracted ? 1 : 0),
     fieldsUpdated,
     skippedScannedFiles,
+    skippedScannedTranscripts,
+    mode,
   };
 }

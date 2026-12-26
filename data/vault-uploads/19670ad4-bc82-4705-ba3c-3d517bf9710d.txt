@@ -1,0 +1,17 @@
+OFFICIAL ACADEMIC TRANSCRIPT
+National University of Sciences and Technology (NUST)
+Degree: Bachelor of Science in Computer Science
+Major: Computer Science
+Registration No: 2019-NUST-BSCS-441
+Duration: 2019 - 2023
+Date of Graduation: June 2023
+Medium of Instruction: English
+Cumulative GPA (CGPA): 3.72 / 4.00
+Total Credit Hours: 134
+
+Semester 1 (Fall 2019)
+CS-101 Programming Fundamentals 3 A 89
+MATH-102 Calculus and Analytical Geometry 3 A- 84
+
+Semester 2 (Spring 2020)
+CS-201 Data Structures and Algorithms 4 A 92

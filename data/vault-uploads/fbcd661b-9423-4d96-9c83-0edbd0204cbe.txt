@@ -1,0 +1,12 @@
+CURRICULUM VITAE
+Ayesha Khan
+Email: ayesha.khan.cv@example.com
+Phone: +92 300 1234567
+Address: House 12, Street 5, Islamabad, Pakistan
+
+WORK EXPERIENCE
+Software Engineer at TechNova Labs (2023 - 2025)
+Built web APIs and React dashboards.
+
+SKILLS
+TypeScript, Python, React, PostgreSQL, Machine Learning

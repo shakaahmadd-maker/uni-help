@@ -80,6 +80,12 @@ export interface ApplicationLogEntry {
   intake: string;
   portalType: string;
   portalUrl: string;
+  portalUsername?: string;
+  /** Decrypted password — populated ONLY in authenticated counselor/extension API responses, never stored in plaintext */
+  portalPassword?: string;
+  /** AES-256-GCM encrypted password stored at rest (`enc:v1:<iv>:<tag>:<cipher>`), stripped before sending to clients */
+  portalPasswordEnc?: string;
+  hasPortalPassword?: boolean;
   forwardedDate: string;
   deadline: string;
   appliedAt: string;
@@ -164,6 +170,265 @@ export function normalizeCustomDocSlots(raw: any): CustomDocSlot[] {
   return result;
 }
 
+export interface TranscriptCourseEntry {
+  id: string;
+  semester?: string;
+  courseCode?: string;
+  courseTitle: string;
+  credits?: string;
+  grade?: string;
+  marks?: string;
+}
+
+export interface ExtractedTranscriptData {
+  institution?: string;
+  degreeTitle?: string;
+  major?: string;
+  studentRegNo?: string;
+  studyDates?: string;
+  graduationDate?: string;
+  overallCgpa?: string;
+  overallPercentage?: string;
+  maxGrade?: string;
+  minPassingGrade?: string;
+  gradingSystem?: string;
+  totalCredits?: string;
+  mediumOfInstruction?: string;
+  notes?: string;
+  sourceDocuments?: string[];
+  extractedBy?: "quick-read" | "gemini" | "manual";
+  extractedAt?: string;
+  courses: TranscriptCourseEntry[];
+}
+
+export function normalizeTranscriptCourseEntry(raw: any): TranscriptCourseEntry | null {
+  if (!raw || typeof raw !== "object") return null;
+  const courseTitle = String(raw.courseTitle || raw.title || raw.subject || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, 180);
+  if (!courseTitle) return null;
+  const cleanStr = (v: any, max = 60) =>
+    typeof v === "string" || typeof v === "number"
+      ? String(v).trim().replace(/\s+/g, " ").slice(0, max)
+      : "";
+  return {
+    id:
+      typeof raw.id === "string" && raw.id.trim()
+        ? raw.id.trim().slice(0, 60)
+        : `crs_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
+    semester: cleanStr(raw.semester || raw.term, 60) || undefined,
+    courseCode: cleanStr(raw.courseCode || raw.code, 40) || undefined,
+    courseTitle,
+    credits: cleanStr(raw.credits || raw.creditHours || raw.ects, 30) || undefined,
+    grade: cleanStr(raw.grade || raw.letterGrade, 30) || undefined,
+    marks: cleanStr(raw.marks || raw.score || raw.percentage, 40) || undefined,
+  };
+}
+
+export function normalizeTranscriptData(raw: any): ExtractedTranscriptData | null {
+  if (!raw || typeof raw !== "object") return null;
+  const cleanStr = (v: any, max = 200) =>
+    typeof v === "string" || typeof v === "number"
+      ? String(v).trim().replace(/\s+/g, " ").slice(0, max)
+      : "";
+
+  const rawCourses = Array.isArray(raw.courses) ? raw.courses : [];
+  const seen = new Set<string>();
+  const courses: TranscriptCourseEntry[] = [];
+  for (const item of rawCourses) {
+    const c = normalizeTranscriptCourseEntry(item);
+    if (!c) continue;
+    const dedupeKey = `${(c.semester || "").toLowerCase()}|${(c.courseCode || "").toLowerCase()}|${c.courseTitle.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    courses.push(c);
+    if (courses.length >= 250) break;
+  }
+
+  const institution = cleanStr(raw.institution, 200);
+  const degreeTitle = cleanStr(raw.degreeTitle, 200);
+  const major = cleanStr(raw.major, 160);
+  const studentRegNo = cleanStr(raw.studentRegNo, 100);
+  const studyDates = cleanStr(raw.studyDates, 120);
+  const graduationDate = cleanStr(raw.graduationDate, 80);
+  const overallCgpa = cleanStr(raw.overallCgpa, 60);
+  const overallPercentage = cleanStr(raw.overallPercentage, 60);
+  const maxGrade = cleanStr(raw.maxGrade, 30);
+  const minPassingGrade = cleanStr(raw.minPassingGrade, 30);
+  const gradingSystem = cleanStr(raw.gradingSystem, 120);
+  const totalCredits = cleanStr(raw.totalCredits, 60);
+  const mediumOfInstruction = cleanStr(raw.mediumOfInstruction, 100);
+  const notes =
+    typeof raw.notes === "string" ? raw.notes.trim().slice(0, 1500) : "";
+
+  const sourceDocuments = Array.isArray(raw.sourceDocuments)
+    ? Array.from(
+        new Set(
+          raw.sourceDocuments
+            .map((s: any) => String(s || "").trim().slice(0, 180))
+            .filter(Boolean)
+        )
+      ).slice(0, 20)
+    : [];
+
+  const hasAny = Boolean(
+    institution ||
+      degreeTitle ||
+      major ||
+      studentRegNo ||
+      studyDates ||
+      graduationDate ||
+      overallCgpa ||
+      overallPercentage ||
+      maxGrade ||
+      minPassingGrade ||
+      gradingSystem ||
+      totalCredits ||
+      mediumOfInstruction ||
+      notes ||
+      courses.length > 0
+  );
+  if (!hasAny) return null;
+
+  const extractedBy =
+    raw.extractedBy === "gemini" || raw.extractedBy === "quick-read" || raw.extractedBy === "manual"
+      ? raw.extractedBy
+      : undefined;
+
+  return {
+    ...(institution ? { institution } : {}),
+    ...(degreeTitle ? { degreeTitle } : {}),
+    ...(major ? { major } : {}),
+    ...(studentRegNo ? { studentRegNo } : {}),
+    ...(studyDates ? { studyDates } : {}),
+    ...(graduationDate ? { graduationDate } : {}),
+    ...(overallCgpa ? { overallCgpa } : {}),
+    ...(overallPercentage ? { overallPercentage } : {}),
+    ...(maxGrade ? { maxGrade } : {}),
+    ...(minPassingGrade ? { minPassingGrade } : {}),
+    ...(gradingSystem ? { gradingSystem } : {}),
+    ...(totalCredits ? { totalCredits } : {}),
+    ...(mediumOfInstruction ? { mediumOfInstruction } : {}),
+    ...(notes ? { notes } : {}),
+    ...(sourceDocuments.length > 0 ? { sourceDocuments } : {}),
+    ...(extractedBy ? { extractedBy } : {}),
+    extractedAt:
+      typeof raw.extractedAt === "string" && raw.extractedAt.trim()
+        ? raw.extractedAt.trim().slice(0, 60)
+        : new Date().toISOString(),
+    courses,
+  };
+}
+
+export function mergeTranscriptData(
+  existing: ExtractedTranscriptData | null | undefined,
+  incoming: ExtractedTranscriptData | null | undefined,
+  overwrite = false
+): ExtractedTranscriptData | null {
+  const normExisting = normalizeTranscriptData(existing);
+  const normIncoming = normalizeTranscriptData(incoming);
+  if (!normIncoming) return normExisting;
+  if (!normExisting) return normIncoming;
+
+  const pick = (oldVal?: string, newVal?: string) => {
+    const o = (oldVal || "").trim();
+    const n = (newVal || "").trim();
+    if (overwrite) return n || o || undefined;
+    return o || n || undefined;
+  };
+
+  const mergedCourses =
+    overwrite && normIncoming.courses.length > 0
+      ? normIncoming.courses
+      : [...normExisting.courses, ...normIncoming.courses];
+
+  const mergedSources = Array.from(
+    new Set([...(normExisting.sourceDocuments || []), ...(normIncoming.sourceDocuments || [])])
+  );
+
+  return normalizeTranscriptData({
+    institution: pick(normExisting.institution, normIncoming.institution),
+    degreeTitle: pick(normExisting.degreeTitle, normIncoming.degreeTitle),
+    major: pick(normExisting.major, normIncoming.major),
+    studentRegNo: pick(normExisting.studentRegNo, normIncoming.studentRegNo),
+    studyDates: pick(normExisting.studyDates, normIncoming.studyDates),
+    graduationDate: pick(normExisting.graduationDate, normIncoming.graduationDate),
+    overallCgpa: pick(normExisting.overallCgpa, normIncoming.overallCgpa),
+    overallPercentage: pick(normExisting.overallPercentage, normIncoming.overallPercentage),
+    maxGrade: pick(normExisting.maxGrade, normIncoming.maxGrade),
+    minPassingGrade: pick(normExisting.minPassingGrade, normIncoming.minPassingGrade),
+    gradingSystem: pick(normExisting.gradingSystem, normIncoming.gradingSystem),
+    totalCredits: pick(normExisting.totalCredits, normIncoming.totalCredits),
+    mediumOfInstruction: pick(normExisting.mediumOfInstruction, normIncoming.mediumOfInstruction),
+    notes: pick(normExisting.notes, normIncoming.notes),
+    sourceDocuments: mergedSources,
+    extractedBy: normIncoming.extractedBy || normExisting.extractedBy,
+    extractedAt: normIncoming.extractedAt || new Date().toISOString(),
+    courses: mergedCourses,
+  });
+}
+
+export function applyTranscriptToProfileFields(
+  profile: ExtractedStudentProfile,
+  transcript: ExtractedTranscriptData | null | undefined,
+  overwrite = false
+): ExtractedStudentProfile {
+  const norm = normalizeTranscriptData(transcript);
+  if (!norm) return profile;
+  const next: ExtractedStudentProfile = { ...profile };
+  const setField = (key: keyof ExtractedStudentProfile, value?: string) => {
+    const clean = String(value || "").trim();
+    if (!clean) return;
+    if (overwrite || !String(next[key] || "").trim()) {
+      next[key] = clean;
+    }
+  };
+
+  const isMasters = /\b(m\.?phil|master|msc|m\.sc|mba|ms\b|ma\b|postgraduate)\b/i.test(
+    `${norm.degreeTitle || ""} ${norm.major || ""}`
+  );
+  const fullDegreeLabel = [norm.degreeTitle, norm.major]
+    .filter((v) => v && v.trim())
+    .reduce<string[]>((acc, item) => {
+      if (!acc.some((x) => x.toLowerCase().includes(item!.toLowerCase()))) acc.push(item!);
+      return acc;
+    }, [])
+    .join(" — ");
+
+  const gradeSummary = norm.overallCgpa
+    ? norm.maxGrade && !norm.overallCgpa.includes("/")
+      ? `${norm.overallCgpa}/${norm.maxGrade}`
+      : norm.overallCgpa
+    : norm.overallPercentage || "";
+
+  if (isMasters) {
+    setField("mastersDegree", fullDegreeLabel);
+    setField("mastersUniversity", norm.institution);
+    setField("mastersCgpa", gradeSummary);
+    setField("mastersDates", norm.studyDates);
+  } else {
+    setField("bachelorDegree", fullDegreeLabel);
+    setField("bachelorUniversity", norm.institution);
+    setField("cgpa", gradeSummary);
+    setField("bachelorDates", norm.studyDates);
+  }
+
+  setField("creditHours", norm.totalCredits);
+  const gradYearMatch = (norm.graduationDate || norm.studyDates || "").match(/\b(19\d{2}|20\d{2})\b(?!.*\b(19\d{2}|20\d{2})\b)/);
+  if (gradYearMatch) {
+    setField("graduationYear", gradYearMatch[1]);
+  }
+  if (norm.courses.length > 0) {
+    const topSubjects = norm.courses
+      .slice(0, 20)
+      .map((c) => c.courseTitle)
+      .join(", ");
+    setField("mainSubjects", topSubjects);
+  }
+  return next;
+}
+
 export interface VaultWorkspaceMeta {
   naDocTypes: string[];
   customDocSlots: CustomDocSlot[];
@@ -171,6 +436,7 @@ export interface VaultWorkspaceMeta {
   visaMilestones: VisaMilestones;
   timeline: CaseTimelineEntry[];
   followUp: FollowUpReminder | null;
+  transcriptData?: ExtractedTranscriptData | null;
   portalPinHash?: string | null;
   portalPinUpdatedAt?: string | null;
   portalLocked?: boolean;
@@ -225,6 +491,72 @@ export function normalizePortalUrl(raw?: string | null): string {
   }
 }
 
+const CREDENTIAL_ENC_PREFIX = "enc:v1:";
+const EPHEMERAL_CREDENTIAL_SEED = crypto.randomBytes(32).toString("hex");
+
+function getPortalCredentialKey(): Buffer {
+  const secret =
+    process.env.VAULT_CREDENTIAL_KEY?.trim() ||
+    process.env.JWT_SECRET?.trim() ||
+    EPHEMERAL_CREDENTIAL_SEED;
+  return crypto
+    .createHash("sha256")
+    .update(`unihelp-portal-cred-v1:${secret}`)
+    .digest();
+}
+
+export function encryptPortalPassword(raw?: string | null): string {
+  const clean = String(raw || "").trim().slice(0, 300);
+  if (!clean) return "";
+  if (clean.startsWith(CREDENTIAL_ENC_PREFIX)) return clean;
+  const key = getPortalCredentialKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(clean, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${CREDENTIAL_ENC_PREFIX}${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+export function decryptPortalPassword(enc?: string | null): string {
+  const raw = String(enc || "").trim();
+  if (!raw) return "";
+  if (!raw.startsWith(CREDENTIAL_ENC_PREFIX)) {
+    // Legacy plaintext fallback (re-encrypted on next write)
+    return raw.slice(0, 300);
+  }
+  const rest = raw.slice(CREDENTIAL_ENC_PREFIX.length);
+  const parts = rest.split(":");
+  if (parts.length !== 3) return "";
+  try {
+    const [ivHex, tagHex, dataHex] = parts;
+    const key = getPortalCredentialKey();
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataHex, "hex")),
+      decipher.final(),
+    ]);
+    return decrypted.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+export function sanitizeApplicationLogForCounselor(entry: ApplicationLogEntry): ApplicationLogEntry {
+  const { portalPasswordEnc, ...rest } = entry;
+  const decrypted = portalPasswordEnc
+    ? decryptPortalPassword(portalPasswordEnc)
+    : typeof entry.portalPassword === "string"
+    ? entry.portalPassword
+    : "";
+  return {
+    ...rest,
+    portalUsername: typeof entry.portalUsername === "string" ? entry.portalUsername : "",
+    portalPassword: decrypted,
+    hasPortalPassword: Boolean(portalPasswordEnc || decrypted),
+  };
+}
+
 export function normalizeApplicationLogEntry(entry: any): ApplicationLogEntry {
   const appliedAt =
     typeof entry?.appliedAt === "string" && entry.appliedAt.trim()
@@ -234,6 +566,18 @@ export function normalizeApplicationLogEntry(entry: any): ApplicationLogEntry {
     typeof entry?.forwardedDate === "string" && entry.forwardedDate.trim()
       ? entry.forwardedDate.trim().slice(0, 60)
       : appliedAt.slice(0, 10);
+
+  let portalPasswordEnc = "";
+  if (typeof entry?.portalPassword === "string") {
+    portalPasswordEnc = entry.portalPassword.trim()
+      ? encryptPortalPassword(entry.portalPassword)
+      : "";
+  } else if (typeof entry?.portalPasswordEnc === "string" && entry.portalPasswordEnc.trim()) {
+    portalPasswordEnc = entry.portalPasswordEnc.trim().startsWith(CREDENTIAL_ENC_PREFIX)
+      ? entry.portalPasswordEnc.trim()
+      : encryptPortalPassword(entry.portalPasswordEnc);
+  }
+
   return {
     id:
       typeof entry?.id === "string" && entry.id.trim()
@@ -245,6 +589,9 @@ export function normalizeApplicationLogEntry(entry: any): ApplicationLogEntry {
     intake: String(entry?.intake || "").trim().slice(0, 80),
     portalType: String(entry?.portalType || "").trim().slice(0, 80),
     portalUrl: normalizePortalUrl(entry?.portalUrl),
+    portalUsername:
+      typeof entry?.portalUsername === "string" ? entry.portalUsername.trim().slice(0, 200) : "",
+    ...(portalPasswordEnc ? { portalPasswordEnc } : {}),
     forwardedDate,
     deadline: String(entry?.deadline || "").trim().slice(0, 80),
     appliedAt,
@@ -436,6 +783,7 @@ export interface VaultProfileRecord {
   visaMilestones?: VisaMilestones;
   timeline?: CaseTimelineEntry[];
   followUp?: FollowUpReminder | null;
+  transcriptData?: ExtractedTranscriptData | null;
   readiness?: VaultReadinessSummary;
   portalAccess?: PortalAccessMeta;
   portalPinHash?: string | null;
@@ -685,6 +1033,7 @@ export function extractWorkspaceMeta(rawExtractedJson: any): VaultWorkspaceMeta 
     visaMilestones: normalizeVisaMilestones(meta.visaMilestones),
     timeline,
     followUp: normalizeFollowUp(meta.followUp),
+    transcriptData: normalizeTranscriptData(meta.transcriptData),
     portalPinHash:
       typeof meta.portalPinHash === "string" && meta.portalPinHash.trim()
         ? meta.portalPinHash.trim()
@@ -713,6 +1062,7 @@ export function attachWorkspaceMetaToJson(
         .filter((t): t is CaseTimelineEntry => Boolean(t))
         .slice(0, 200),
       followUp: normalizeFollowUp(meta.followUp),
+      transcriptData: normalizeTranscriptData(meta.transcriptData),
       portalPinHash: meta.portalPinHash || null,
       portalPinUpdatedAt: meta.portalPinUpdatedAt || null,
       portalLocked: Boolean(meta.portalLocked),
@@ -815,6 +1165,9 @@ export function sanitizeProfileForClient(profile: VaultProfileRecord): VaultProf
   return {
     ...rest,
     portalAccess,
+    applicationLogs: Array.isArray(profile.applicationLogs)
+      ? profile.applicationLogs.map(sanitizeApplicationLogForCounselor)
+      : [],
     documents: Array.isArray(profile.documents)
       ? profile.documents.map(sanitizeDocForClient)
       : [],

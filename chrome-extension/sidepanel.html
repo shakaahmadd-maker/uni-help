@@ -12,7 +12,7 @@
         <span class="uhc-kicker">UNI HELP CONSULTANTS</span>
         <h1>AutoFill AI &amp; Vault</h1>
       </div>
-      <span id="ext-version-label" class="uhc-version">v2.0.4</span>
+      <span id="ext-version-label" class="uhc-version">v2.0.5</span>
     </header>
 
     <!-- Update Available Banner -->
@@ -120,6 +120,18 @@
           <div><strong id="sum-missing">0</strong><span>Missing</span></div>
         </div>
 
+        <!-- Saved Portal Logins for Selected Student -->
+        <div id="portal-logins-card" class="uhc-card hidden">
+          <div class="uhc-row-between">
+            <h2>Saved Portal Logins</h2>
+            <span id="portal-logins-count" class="uhc-meta-num">0 saved</span>
+          </div>
+          <p class="uhc-muted">
+            One-click fill saved portal email &amp; password on the open login page (never auto-submits).
+          </p>
+          <div id="portal-logins-list" class="uhc-stack"></div>
+        </div>
+
         <!-- Quick Log Application Drawer -->
         <div id="log-app-card" class="uhc-card hidden">
           <div class="uhc-row-between">
@@ -138,6 +150,24 @@
             <option value="in_progress">In Progress</option>
             <option value="offer_received">Offer Received</option>
           </select>
+
+          <label class="uhc-label" for="log-portal-username-input">Portal Login Email / Username (optional)</label>
+          <input
+            id="log-portal-username-input"
+            type="text"
+            class="uhc-input"
+            placeholder="Student email or portal username"
+            autocomplete="off"
+          />
+
+          <label class="uhc-label" for="log-portal-password-input">Portal Password (optional, encrypted)</label>
+          <input
+            id="log-portal-password-input"
+            type="password"
+            class="uhc-input"
+            placeholder="Save for 1-click Auto-Fill Login later"
+            autocomplete="new-password"
+          />
 
           <label class="uhc-label" for="log-notes-input">Counselor Notes (optional)</label>
           <input id="log-notes-input" type="text" class="uhc-input" placeholder="Reference ID or deadline note..." />

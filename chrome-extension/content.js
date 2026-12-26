@@ -1526,6 +1526,114 @@
     }
   } catch {}
 
+  // Fill portal login email/username + password fields (never auto-submits, never logs secrets)
+  function fillPortalCredentials(payload) {
+    const username = String(payload?.username || "").trim();
+    const password = String(payload?.password || "");
+    if (!username && !password) {
+      return { ok: false, filledUsername: false, filledPassword: false, error: "No credentials provided" };
+    }
+
+    const allInputs = querySelectorAllDeep("input").filter((el) => {
+      if (!el || el.disabled || el.readOnly) return false;
+      const t = (el.type || "text").toLowerCase();
+      if (["hidden", "checkbox", "radio", "submit", "button", "reset", "file", "image"].includes(t)) {
+        return false;
+      }
+      return isElementVisible(el);
+    });
+
+    // 1. Find primary visible password field (skip confirm-password fields when a primary exists)
+    const passwordInputs = allInputs.filter((el) => (el.type || "").toLowerCase() === "password");
+    let passwordEl = null;
+    if (passwordInputs.length === 1) {
+      passwordEl = passwordInputs[0];
+    } else if (passwordInputs.length > 1) {
+      passwordEl =
+        passwordInputs.find((el) => {
+          const hint = `${el.name || ""} ${el.id || ""} ${el.placeholder || ""} ${el.getAttribute("aria-label") || ""}`.toLowerCase();
+          return !/confirm|repeat|retype|again|verify|wiederhol/.test(hint);
+        }) || passwordInputs[0];
+    }
+
+    // 2. Find best visible login/email/username field (prefer same form as password field)
+    const sameFormInputs =
+      passwordEl && passwordEl.form
+        ? allInputs.filter((el) => el.form === passwordEl.form && el !== passwordEl && (el.type || "").toLowerCase() !== "password")
+        : [];
+    const candidatePool =
+      sameFormInputs.length > 0
+        ? sameFormInputs
+        : allInputs.filter((el) => el !== passwordEl && (el.type || "").toLowerCase() !== "password");
+
+    const isLoginHintMatch = (el) => {
+      const t = (el.type || "text").toLowerCase();
+      const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
+      if (t === "email" || ac === "username" || ac === "email") return 3;
+      const hint = `${el.name || ""} ${el.id || ""} ${el.placeholder || ""} ${el.getAttribute("aria-label") || ""} ${typeof getLabelText === "function" ? getLabelText(el) : ""}`.toLowerCase();
+      if (/search|suche|filter|captcha|code|otp|pin/.test(hint)) return -1;
+      if (/e-?mail|user\s*name|userid|login|ident|account|benutzer|anmeld|courriel|identifiant|utente|applicant\s*id/.test(hint)) {
+        return 2;
+      }
+      return t === "text" || t === "tel" ? 1 : 0;
+    };
+
+    let usernameEl = null;
+    if (username && candidatePool.length > 0) {
+      let bestScore = 0;
+      for (const el of candidatePool) {
+        const score = isLoginHintMatch(el);
+        if (score > bestScore) {
+          bestScore = score;
+          usernameEl = el;
+        }
+      }
+      // If we only have a generic text input, prefer the one immediately preceding the password field
+      if (bestScore === 1 && passwordEl) {
+        const pwIdx = allInputs.indexOf(passwordEl);
+        for (let i = pwIdx - 1; i >= 0; i--) {
+          const cand = allInputs[i];
+          if (candidatePool.includes(cand) && isLoginHintMatch(cand) >= 1) {
+            usernameEl = cand;
+            break;
+          }
+        }
+      }
+    }
+
+    let filledUsername = false;
+    let filledPassword = false;
+
+    const highlightFilled = (el) => {
+      try {
+        el.style.outline = "2px solid #16a34a";
+        el.style.outlineOffset = "1px";
+        el.style.backgroundColor = "rgba(240, 253, 244, 0.78)";
+      } catch {}
+    };
+
+    if (username && usernameEl) {
+      usernameEl.focus();
+      setNativeValue(usernameEl, username);
+      highlightFilled(usernameEl);
+      filledUsername = true;
+    }
+
+    if (password && passwordEl) {
+      passwordEl.focus();
+      setNativeValue(passwordEl, password);
+      highlightFilled(passwordEl);
+      filledPassword = true;
+    }
+
+    return {
+      ok: true,
+      filledUsername,
+      filledPassword,
+      hasPasswordField: Boolean(passwordEl),
+    };
+  }
+
   // Expose unified API for multi-frame chrome.scripting.executeScript orchestration
   window.__unihelpContentApi = {
     scrapeForm,
@@ -1554,6 +1662,7 @@
     attachManualFile,
     highlightMissingDocs,
     getLastContextTextbox,
+    fillPortalCredentials,
   };
 
   // Maintain direct message listener compatibility as well
@@ -1591,6 +1700,11 @@
     if (message.type === "HIGHLIGHT_MISSING_DOCS") {
       const flaggedCount = highlightMissingDocs(message.missingDocs || []);
       sendResponse({ ok: true, flaggedCount });
+      return true;
+    }
+
+    if (message.type === "FILL_PORTAL_CREDENTIALS") {
+      sendResponse(fillPortalCredentials(message));
       return true;
     }
   });

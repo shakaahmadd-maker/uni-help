@@ -45,6 +45,8 @@ import {
   ArrowUpDown,
   PackageCheck,
   Link2,
+  GraduationCap,
+  BookOpen,
 } from "lucide-react";
 import {
   vaultApi,
@@ -59,6 +61,8 @@ import {
   CaseTimelineTag,
   VisaMilestones,
   ExtractedStudentProfile,
+  ExtractedTranscriptData,
+  DocumentReadMode,
   EMPTY_EXTRACTED_PROFILE,
   StudentVaultProfileDetail,
   StudentVaultSummary,
@@ -75,6 +79,7 @@ import { getAuthToken, setAuthToken } from "../api/client";
 import { downloadStudentDossierPdf } from "../utils/dossierPdf";
 import { buildZipBlob, ZipInputFile } from "../utils/zipBuilder";
 import { BulkApplicationsCsvModal, BulkStudentsCsvModal } from "./VaultCsvModals";
+import { TranscriptWorkspaceCard, computeBavarianGrade } from "./TranscriptWorkspaceCard";
 
 const CUSTOM_SLOT_PRESETS: Array<{ label: string; description: string; acceptedFormats: string }> = [
   {
@@ -730,11 +735,20 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const [showBulkPortalBar, setShowBulkPortalBar] = useState(false);
   const [bulkPortalUrl, setBulkPortalUrl] = useState("");
   const [bulkPortalType, setBulkPortalType] = useState("");
+  const [bulkPortalUsername, setBulkPortalUsername] = useState("");
+  const [bulkPortalPassword, setBulkPortalPassword] = useState("");
+  const [showBulkPortalPassword, setShowBulkPortalPassword] = useState(false);
   const [runningBatchApp, setRunningBatchApp] = useState(false);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [editingPortalRowId, setEditingPortalRowId] = useState<string | null>(null);
   const [inlinePortalUrl, setInlinePortalUrl] = useState("");
   const [savingInlinePortal, setSavingInlinePortal] = useState(false);
+  const [editingCredRowId, setEditingCredRowId] = useState<string | null>(null);
+  const [inlineCredUsername, setInlineCredUsername] = useState("");
+  const [inlineCredPassword, setInlineCredPassword] = useState("");
+  const [showInlineCredPassword, setShowInlineCredPassword] = useState(false);
+  const [savingInlineCred, setSavingInlineCred] = useState(false);
+  const [revealedPasswordRowIds, setRevealedPasswordRowIds] = useState<Record<string, boolean>>({});
   const [updatingAppId, setUpdatingAppId] = useState<string | null>(null);
   const [confirmDeleteAppId, setConfirmDeleteAppId] = useState<string | null>(null);
   const [savingMilestones, setSavingMilestones] = useState(false);
@@ -750,6 +764,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const [appDeadline, setAppDeadline] = useState("");
   const [appStatus, setAppStatus] = useState<ApplicationStatus>("Forwarded");
   const [appPortalUrl, setAppPortalUrl] = useState("");
+  const [appPortalUsername, setAppPortalUsername] = useState("");
+  const [appPortalPassword, setAppPortalPassword] = useState("");
+  const [showAppModalPassword, setShowAppModalPassword] = useState(false);
   const [appNotes, setAppNotes] = useState("");
   const [savingApp, setSavingApp] = useState(false);
 
@@ -796,10 +813,15 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
   const [previewMime, setPreviewMime] = useState<string>("");
   const [loadingPreview, setLoadingPreview] = useState(false);
 
-  // Profile & OCR state
+  // Profile, Transcript & OCR state
   const [savingProfile, setSavingProfile] = useState(false);
   const [quickReading, setQuickReading] = useState(false);
   const [extractingGemini, setExtractingGemini] = useState(false);
+  const [showReadMenu, setShowReadMenu] = useState(false);
+  const [savingTranscript, setSavingTranscript] = useState(false);
+  const [transcriptAutoExpanded, setTranscriptAutoExpanded] = useState(false);
+  const [showTranscriptQuickModal, setShowTranscriptQuickModal] = useState(false);
+  const readMenuRef = useRef<HTMLDivElement | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};
     for (const g of PROFILE_FIELD_GROUPS) {
@@ -807,6 +829,17 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     }
     return initial;
   });
+
+  useEffect(() => {
+    if (!showReadMenu) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (readMenuRef.current && !readMenuRef.current.contains(e.target as Node)) {
+        setShowReadMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [showReadMenu]);
 
   // Case Timeline & Follow-Up state
   const [noteText, setNoteText] = useState("");
@@ -1157,8 +1190,16 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     setShowBulkPortalBar(false);
     setBulkPortalUrl("");
     setBulkPortalType("");
+    setBulkPortalUsername("");
+    setBulkPortalPassword("");
+    setShowBulkPortalPassword(false);
     setEditingPortalRowId(null);
     setInlinePortalUrl("");
+    setEditingCredRowId(null);
+    setInlineCredUsername("");
+    setInlineCredPassword("");
+    setShowInlineCredPassword(false);
+    setRevealedPasswordRowIds({});
     onNavigate(`/admin/students/${encodeURIComponent(targetStudentId)}/vault`);
     loadStudentDetail(targetStudentId);
   };
@@ -1224,6 +1265,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     setAppDeadline("");
     setAppStatus("Forwarded");
     setAppPortalUrl("");
+    setAppPortalUsername(activeProfile?.email || formState.email || "");
+    setAppPortalPassword("");
+    setShowAppModalPassword(false);
     setAppNotes("");
     setShowAddAppModal(true);
   };
@@ -1238,6 +1282,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     setAppDeadline(app.deadline || "");
     setAppStatus(app.status || "Forwarded");
     setAppPortalUrl(app.portalUrl || "");
+    setAppPortalUsername(app.portalUsername || "");
+    setAppPortalPassword(app.portalPassword || "");
+    setShowAppModalPassword(false);
     setAppNotes(app.notes || "");
     setShowAddAppModal(true);
   };
@@ -1265,6 +1312,8 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         deadline: appDeadline.trim(),
         status: appStatus,
         portalUrl: normalizedPortalUrl,
+        portalUsername: appPortalUsername.trim(),
+        portalPassword: appPortalPassword.trim(),
         notes: appNotes.trim(),
       };
       const updated = editingAppId
@@ -1277,6 +1326,9 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       setAppProgram("");
       setAppDeadline("");
       setAppPortalUrl("");
+      setAppPortalUsername("");
+      setAppPortalPassword("");
+      setShowAppModalPassword(false);
       setAppNotes("");
       setAppStatus("Forwarded");
       setActiveTab("overview");
@@ -1379,6 +1431,40 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     }
   };
 
+  const startEditingRowCreds = (app: ApplicationLogEntry) => {
+    setEditingPortalRowId(null);
+    setEditingCredRowId(app.id);
+    setInlineCredUsername(app.portalUsername || activeProfile?.email || formState.email || "");
+    setInlineCredPassword(app.portalPassword || "");
+    setShowInlineCredPassword(false);
+  };
+
+  const handleSaveInlineCreds = async (appId: string) => {
+    if (!activeProfile) return;
+    setSavingInlineCred(true);
+    try {
+      const updated = await vaultApi.updateApplicationLog(activeProfile.studentId, appId, {
+        portalUsername: inlineCredUsername.trim(),
+        portalPassword: inlineCredPassword.trim(),
+      });
+      syncProfileState(updated);
+      setEditingCredRowId(null);
+      setInlineCredUsername("");
+      setInlineCredPassword("");
+      setShowInlineCredPassword(false);
+      pushToast(
+        inlineCredPassword.trim() || inlineCredUsername.trim()
+          ? "Portal login & password saved securely."
+          : "Portal login credentials cleared.",
+        "success"
+      );
+    } catch (err: any) {
+      pushToast(err?.message || "Could not save portal login details.", "error");
+    } finally {
+      setSavingInlineCred(false);
+    }
+  };
+
   const handleBatchApplyPortal = async () => {
     if (!activeProfile || selectedAppIds.length === 0) return;
     const rawUrl = bulkPortalUrl.trim();
@@ -1390,8 +1476,10 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       );
       return;
     }
-    if (!normalizedUrl && !bulkPortalType) {
-      pushToast("Enter a portal link or choose a portal type to save.", "error");
+    const cleanUser = bulkPortalUsername.trim();
+    const cleanPass = bulkPortalPassword.trim();
+    if (!normalizedUrl && !bulkPortalType && !cleanUser && !cleanPass) {
+      pushToast("Enter a portal link, portal type, or login password to save.", "error");
       return;
     }
     setRunningBatchApp(true);
@@ -1401,6 +1489,8 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
         action: "portal",
         portalUrl: normalizedUrl || undefined,
         portalType: bulkPortalType || undefined,
+        portalUsername: cleanUser || undefined,
+        portalPassword: cleanPass || undefined,
       });
       syncProfileState(updated);
       const count = selectedAppIds.length;
@@ -1408,12 +1498,15 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
       setShowBulkPortalBar(false);
       setBulkPortalUrl("");
       setBulkPortalType("");
+      setBulkPortalUsername("");
+      setBulkPortalPassword("");
+      setShowBulkPortalPassword(false);
       pushToast(
-        `Saved portal link for ${count} selected program${count > 1 ? "s" : ""}.`,
+        `Saved portal details for ${count} selected program${count > 1 ? "s" : ""}.`,
         "success"
       );
     } catch (err: any) {
-      pushToast(err?.message || "Could not save portal link for selected programs.", "error");
+      pushToast(err?.message || "Could not save portal details for selected programs.", "error");
     } finally {
       setRunningBatchApp(false);
     }
@@ -1875,40 +1968,103 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
     }
   };
 
-  // Profile Auto-Read CV, Gemini AI OCR, Save
-  const handleQuickReadCV = async () => {
+  // Profile Auto-Read CV & Transcript, Gemini AI OCR, Save
+  const hasTranscriptDocument = useMemo(() => {
+    if (!activeProfile) return false;
+    return (activeProfile.documents || []).some((d) => {
+      const t = String(d.docType || "").toUpperCase();
+      if (t === "TRANSCRIPT" || t === "DEGREE" || t === "MATRIC_SSC" || t === "INTER_HSSC") {
+        return true;
+      }
+      return /\b(transcript|marksheet|dmc|grade\s*sheet)\b/i.test(d.fileName || "");
+    });
+  }, [activeProfile]);
+
+  const handleQuickReadCV = async (
+    mode: "cv" | "transcript" | "cv_and_transcript" = "cv_and_transcript"
+  ) => {
     if (!activeProfile) return;
+    setShowReadMenu(false);
     setQuickReading(true);
     try {
-      const res = await vaultApi.quickReadDocuments(activeProfile.studentId, { overwrite: false });
+      const res = await vaultApi.quickReadDocuments(activeProfile.studentId, {
+        overwrite: false,
+        mode,
+        useAiForScannedTranscript: true,
+      });
       syncProfileState(res.profile);
       setActiveTab("profile");
+      if (mode === "transcript" || mode === "cv_and_transcript") {
+        setTranscriptAutoExpanded(true);
+      }
+      const modeLabel =
+        mode === "cv"
+          ? "Auto-Read CV"
+          : mode === "transcript"
+          ? "Read Transcript"
+          : "Read CV & Transcript";
+      const transcriptNote = res.transcriptExtracted
+        ? ` · Transcript saved (${res.transcriptCoursesCount || 0} course${
+            res.transcriptCoursesCount === 1 ? "" : "s"
+          }${res.usedGeminiForTranscript ? " via AI OCR" : ""})`
+        : mode !== "cv" && res.skippedScannedFiles?.length
+        ? " · Scanned transcript detected — click AI Read Transcript for full OCR"
+        : "";
       pushToast(
-        `Auto-Read CV filled ${res.fieldsExtracted} field${res.fieldsExtracted === 1 ? "" : "s"} from ${res.documentsProcessed} document${res.documentsProcessed === 1 ? "" : "s"}.`,
+        `${modeLabel}: processed ${res.documentsProcessed} document${
+          res.documentsProcessed === 1 ? "" : "s"
+        } (${res.fieldsExtracted} field${res.fieldsExtracted === 1 ? "" : "s"})${transcriptNote}.`,
         "success"
       );
     } catch (err: any) {
-      pushToast(err?.message || "Auto-Read CV could not extract fields.", "error");
+      pushToast(err?.message || "Could not auto-read documents.", "error");
     } finally {
       setQuickReading(false);
     }
   };
 
-  const handleGeminiExtract = async () => {
+  const handleGeminiExtract = async (mode: DocumentReadMode = "all") => {
     if (!activeProfile) return;
+    setShowReadMenu(false);
     setExtractingGemini(true);
     try {
-      const res = await vaultApi.extractWithGemini(activeProfile.studentId);
+      const res = await vaultApi.extractWithGemini(activeProfile.studentId, { mode });
       syncProfileState(res.profile);
       setActiveTab("profile");
+      if (res.transcriptExtracted || mode === "transcript" || mode === "cv_and_transcript") {
+        setTranscriptAutoExpanded(true);
+      }
+      const transcriptNote = res.transcriptExtracted
+        ? ` + Transcript saved (${res.transcriptCoursesCount || 0} courses)`
+        : "";
       pushToast(
-        `Gemini AI OCR processed ${res.documentsProcessed} document${res.documentsProcessed === 1 ? "" : "s"}. Review fields below.`,
+        `Gemini AI OCR processed ${res.documentsProcessed} document${
+          res.documentsProcessed === 1 ? "" : "s"
+        }${transcriptNote}. Review fields below.`,
         "success"
       );
     } catch (err: any) {
       pushToast(err?.message || "Gemini AI OCR failed.", "error");
     } finally {
       setExtractingGemini(false);
+    }
+  };
+
+  const handleSaveTranscriptData = async (nextTranscript: ExtractedTranscriptData | null) => {
+    if (!activeProfile) return;
+    setSavingTranscript(true);
+    try {
+      const updated = await vaultApi.saveTranscriptData(
+        activeProfile.studentId,
+        nextTranscript,
+        true
+      );
+      syncProfileState(updated);
+      pushToast("Saved Academic Transcript details for future application forwarding.", "success");
+    } catch (err: any) {
+      pushToast(err?.message || "Could not save transcript details.", "error");
+    } finally {
+      setSavingTranscript(false);
     }
   };
 
@@ -2326,24 +2482,118 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
               <Puzzle className="w-4 h-4 text-blue-200" />
               Extension & Sync
             </button>
-            <button
-              type="button"
-              disabled={!activeProfile || quickReading}
-              onClick={handleQuickReadCV}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-blue-50 text-[#1E3A8A] text-xs sm:text-sm font-semibold shadow-sm transition active:scale-[0.98] disabled:opacity-50"
-            >
-              {quickReading ? (
-                <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
-              ) : (
-                <Zap className="w-4 h-4 text-amber-500" />
+            <div className="relative" ref={readMenuRef}>
+              <div className="inline-flex items-stretch rounded-xl bg-white shadow-sm overflow-hidden">
+                <button
+                  type="button"
+                  disabled={!activeProfile || quickReading || extractingGemini}
+                  onClick={() => handleQuickReadCV("cv_and_transcript")}
+                  title="Read CV & Academic Transcript together and save transcript courses/grades for future applications"
+                  className="inline-flex items-center gap-1.5 pl-3.5 pr-2.5 py-2 hover:bg-blue-50 text-[#1E3A8A] text-xs sm:text-sm font-semibold transition active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                >
+                  {quickReading ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
+                  ) : (
+                    <Zap className="w-4 h-4 text-amber-500" />
+                  )}
+                  Read CV &amp; Transcript
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeProfile || quickReading || extractingGemini}
+                  onClick={() => setShowReadMenu((prev) => !prev)}
+                  aria-label="Choose CV or Transcript read option"
+                  className="px-2 py-2 border-l border-slate-200 hover:bg-blue-50 text-[#1E3A8A] transition disabled:opacity-50 cursor-pointer"
+                >
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+              </div>
+
+              {showReadMenu && (
+                <div className="absolute right-0 mt-2 w-72 rounded-xl bg-white border border-slate-200 shadow-xl py-1.5 z-50 text-left">
+                  <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Choose What to Read &amp; Save
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickReadCV("cv_and_transcript")}
+                    className="w-full px-3 py-2 hover:bg-blue-50 text-left flex items-start gap-2.5 transition cursor-pointer"
+                  >
+                    <Zap className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Read CV + Transcript
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-snug">
+                        Extracts CV profile fields &amp; saves structured transcript courses/grades for future applications.
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickReadCV("cv")}
+                    className="w-full px-3 py-2 hover:bg-slate-50 text-left flex items-start gap-2.5 transition cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4 text-[#1E3A8A] shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">Read CV Only</div>
+                      <div className="text-[11px] text-slate-500 leading-snug">
+                        Instant profile extraction from uploaded CV without modifying saved transcript.
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickReadCV("transcript")}
+                    className="w-full px-3 py-2 hover:bg-slate-50 text-left flex items-start gap-2.5 transition cursor-pointer"
+                  >
+                    <GraduationCap className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">Read Transcript Only</div>
+                      <div className="text-[11px] text-slate-500 leading-snug">
+                        Extracts university, CGPA, grade scale, credits &amp; full course list into Saved Transcript.
+                      </div>
+                    </div>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => handleGeminiExtract("cv_and_transcript")}
+                    className="w-full px-3 py-2 hover:bg-amber-50 text-left flex items-start gap-2.5 transition cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Gemini AI OCR (CV + Transcript)
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-snug">
+                        Best for scanned PDF or photo transcripts &amp; image CVs.
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleGeminiExtract("transcript")}
+                    className="w-full px-3 py-2 hover:bg-amber-50 text-left flex items-start gap-2.5 transition cursor-pointer"
+                  >
+                    <BookOpen className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Gemini AI OCR (Transcript Only)
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-snug">
+                        Deep AI course-by-course table extraction from scanned transcripts.
+                      </div>
+                    </div>
+                  </button>
+                </div>
               )}
-              Auto-Read CV
-            </button>
+            </div>
             <button
               type="button"
-              disabled={!activeProfile || extractingGemini}
-              onClick={handleGeminiExtract}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs sm:text-sm font-bold shadow-sm transition active:scale-[0.98] disabled:opacity-50"
+              disabled={!activeProfile || extractingGemini || quickReading}
+              onClick={() => handleGeminiExtract("all")}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#172554] text-xs sm:text-sm font-bold shadow-sm transition active:scale-[0.98] disabled:opacity-50 cursor-pointer"
             >
               {extractingGemini ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -2526,7 +2776,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                 </div>
                 <div>
                   <h4 className="text-xs font-bold text-slate-800">AutoFill Chrome Extension</h4>
-                  <p className="text-[11px] text-slate-500">v2.0.4 · Download & sync with portal</p>
+                  <p className="text-[11px] text-slate-500">v2.0.5 · Download & sync with portal</p>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -2911,6 +3161,30 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
+                            onClick={() => setShowTranscriptQuickModal(true)}
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold shadow-xs transition cursor-pointer ${
+                              activeProfile?.transcriptData
+                                ? "bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-[#1E3A8A]"
+                                : "bg-white hover:bg-indigo-50 border-slate-200 hover:border-indigo-300 text-slate-700 hover:text-[#1E3A8A]"
+                            }`}
+                          >
+                            <GraduationCap className="w-3.5 h-3.5 text-indigo-600" />
+                            {activeProfile?.transcriptData ? (
+                              <span>
+                                Saved Transcript
+                                {activeProfile.transcriptData.overallCgpa
+                                  ? ` · ${activeProfile.transcriptData.overallCgpa}`
+                                  : ""}
+                                {activeProfile.transcriptData.courses?.length
+                                  ? ` (${activeProfile.transcriptData.courses.length} courses)`
+                                  : ""}
+                              </span>
+                            ) : (
+                              <span>Saved Transcript</span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => setShowImportAppsCsvModal(true)}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-[#1E3A8A] text-slate-700 hover:text-[#1E3A8A] text-xs font-semibold shadow-xs transition cursor-pointer"
                           >
@@ -3004,7 +3278,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                 }`}
                               >
                                 <Link2 className="w-3.5 h-3.5" />
-                                Save Portal Link
+                                Save Portal & Login
                               </button>
                               <select
                                 aria-label="Bulk target status"
@@ -3097,9 +3371,47 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                       handleBatchApplyPortal();
                                     }
                                   }}
-                                  placeholder="Paste application portal link (e.g., https://my.uni-assist.de or university portal URL)..."
-                                  className="flex-1 min-w-[240px] text-xs rounded-lg bg-white text-slate-900 placeholder:text-slate-400 px-3 py-1.5 outline-none"
+                                  placeholder="Portal URL (e.g., https://my.uni-assist.de)..."
+                                  className="flex-1 min-w-[200px] text-xs rounded-lg bg-white text-slate-900 placeholder:text-slate-400 px-3 py-1.5 outline-none"
                                 />
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={bulkPortalUsername}
+                                  onChange={(e) => setBulkPortalUsername(e.target.value)}
+                                  placeholder={`Portal email/username (optional${activeProfile.email ? `, e.g. ${activeProfile.email}` : ""})`}
+                                  autoComplete="off"
+                                  className="flex-1 min-w-[180px] text-xs rounded-lg bg-white text-slate-900 placeholder:text-slate-400 px-3 py-1.5 outline-none"
+                                />
+                                <div className="relative flex-1 min-w-[170px]">
+                                  <input
+                                    type={showBulkPortalPassword ? "text" : "password"}
+                                    value={bulkPortalPassword}
+                                    onChange={(e) => setBulkPortalPassword(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        handleBatchApplyPortal();
+                                      }
+                                    }}
+                                    placeholder="Portal password (optional, encrypted)"
+                                    autoComplete="new-password"
+                                    className="w-full text-xs rounded-lg bg-white text-slate-900 placeholder:text-slate-400 pl-3 pr-8 py-1.5 outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowBulkPortalPassword((v) => !v)}
+                                    title={showBulkPortalPassword ? "Hide password" : "Show password"}
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                  >
+                                    {showBulkPortalPassword ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
                                 <button
                                   type="button"
                                   disabled={runningBatchApp}
@@ -3111,7 +3423,7 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                   ) : (
                                     <Check className="w-3.5 h-3.5" />
                                   )}
-                                  Save Portal to Selected
+                                  Save to Selected
                                 </button>
                                 <button
                                   type="button"
@@ -3136,6 +3448,17 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                     {preset.label}
                                   </button>
                                 ))}
+                                {(activeProfile.email || formState.email) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setBulkPortalUsername(activeProfile.email || formState.email || "")
+                                    }
+                                    className="px-2 py-0.5 rounded-md bg-amber-400/20 hover:bg-amber-400/30 text-amber-100 font-medium transition cursor-pointer"
+                                  >
+                                    Use Student Email
+                                  </button>
+                                )}
                               </div>
                             </div>
                           )}
@@ -3335,6 +3658,180 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                                             <Link2 className="w-3 h-3" />
                                             Add Portal Link
                                           </button>
+                                        )}
+
+                                        {/* Per-Application Portal Login & Password */}
+                                        {editingCredRowId === app.id ? (
+                                          <div className="mt-2 p-2 rounded-lg border border-blue-200 bg-blue-50/60 space-y-1.5 max-w-[235px]">
+                                            <input
+                                              type="text"
+                                              value={inlineCredUsername}
+                                              onChange={(e) => setInlineCredUsername(e.target.value)}
+                                              placeholder={activeProfile?.email || "Portal login email / ID"}
+                                              autoComplete="off"
+                                              className="w-full px-2 py-1 rounded-md border border-slate-200 focus:border-[#1D4ED8] bg-white text-[11px] text-slate-900 outline-none"
+                                            />
+                                            <div className="relative">
+                                              <input
+                                                type={showInlineCredPassword ? "text" : "password"}
+                                                autoFocus
+                                                value={inlineCredPassword}
+                                                onChange={(e) => setInlineCredPassword(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                  if (e.key === "Enter") {
+                                                    e.preventDefault();
+                                                    handleSaveInlineCreds(app.id);
+                                                  } else if (e.key === "Escape") {
+                                                    setEditingCredRowId(null);
+                                                    setInlineCredUsername("");
+                                                    setInlineCredPassword("");
+                                                  }
+                                                }}
+                                                placeholder="Portal password..."
+                                                autoComplete="new-password"
+                                                className="w-full pl-2 pr-7 py-1 rounded-md border border-slate-200 focus:border-[#1D4ED8] bg-white text-[11px] text-slate-900 outline-none"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() => setShowInlineCredPassword((v) => !v)}
+                                                title={showInlineCredPassword ? "Hide password" : "Show password"}
+                                                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                              >
+                                                {showInlineCredPassword ? (
+                                                  <EyeOff className="w-3 h-3" />
+                                                ) : (
+                                                  <Eye className="w-3 h-3" />
+                                                )}
+                                              </button>
+                                            </div>
+                                            <div className="flex items-center gap-1">
+                                              <button
+                                                type="button"
+                                                disabled={savingInlineCred}
+                                                onClick={() => handleSaveInlineCreds(app.id)}
+                                                className="px-2 py-0.5 rounded-md bg-[#1E3A8A] hover:bg-[#1D4ED8] text-white text-[10px] font-semibold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                              >
+                                                {savingInlineCred ? (
+                                                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                                ) : (
+                                                  <Check className="w-2.5 h-2.5" />
+                                                )}
+                                                Save
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setEditingCredRowId(null);
+                                                  setInlineCredUsername("");
+                                                  setInlineCredPassword("");
+                                                  setShowInlineCredPassword(false);
+                                                }}
+                                                className="px-2 py-0.5 rounded-md border border-slate-200 bg-white text-slate-600 text-[10px] font-medium hover:bg-slate-100 cursor-pointer"
+                                              >
+                                                Cancel
+                                              </button>
+                                            </div>
+                                          </div>
+                                        ) : app.portalPassword || app.portalUsername ? (
+                                          <div className="mt-1.5 rounded-md border border-slate-200 bg-slate-50/90 px-2 py-1 space-y-0.5 max-w-[235px]">
+                                            {app.portalUsername && (
+                                              <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                                                <button
+                                                  type="button"
+                                                  title={`Copy portal login: ${app.portalUsername}`}
+                                                  onClick={() =>
+                                                    copyToClipboard(app.portalUsername || "", "Portal Login")
+                                                  }
+                                                  className="truncate text-slate-600 hover:text-[#1E3A8A] font-medium text-left cursor-pointer"
+                                                >
+                                                  {app.portalUsername}
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  title="Copy portal login"
+                                                  onClick={() =>
+                                                    copyToClipboard(app.portalUsername || "", "Portal Login")
+                                                  }
+                                                  className="p-0.5 rounded text-slate-400 hover:text-[#1E3A8A] cursor-pointer shrink-0"
+                                                >
+                                                  <Copy className="w-2.5 h-2.5" />
+                                                </button>
+                                              </div>
+                                            )}
+                                            <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                                              <div className="inline-flex items-center gap-1 min-w-0">
+                                                <KeyRound className="w-3 h-3 text-amber-600 shrink-0" />
+                                                {app.portalPassword ? (
+                                                  <span className="font-mono text-slate-800 truncate">
+                                                    {revealedPasswordRowIds[app.id]
+                                                      ? app.portalPassword
+                                                      : "••••••••"}
+                                                  </span>
+                                                ) : (
+                                                  <span className="text-slate-400 italic">No password</span>
+                                                )}
+                                              </div>
+                                              <div className="inline-flex items-center gap-0.5 shrink-0">
+                                                {app.portalPassword && (
+                                                  <>
+                                                    <button
+                                                      type="button"
+                                                      title={
+                                                        revealedPasswordRowIds[app.id]
+                                                          ? "Hide password"
+                                                          : "Reveal password"
+                                                      }
+                                                      onClick={() =>
+                                                        setRevealedPasswordRowIds((prev) => ({
+                                                          ...prev,
+                                                          [app.id]: !prev[app.id],
+                                                        }))
+                                                      }
+                                                      className="p-0.5 rounded text-slate-400 hover:text-[#1E3A8A] hover:bg-blue-50 cursor-pointer"
+                                                    >
+                                                      {revealedPasswordRowIds[app.id] ? (
+                                                        <EyeOff className="w-3 h-3" />
+                                                      ) : (
+                                                        <Eye className="w-3 h-3" />
+                                                      )}
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      title="Copy portal password"
+                                                      onClick={() =>
+                                                        copyToClipboard(
+                                                          app.portalPassword || "",
+                                                          "Portal Password"
+                                                        )
+                                                      }
+                                                      className="p-0.5 rounded text-slate-400 hover:text-[#1E3A8A] hover:bg-blue-50 cursor-pointer"
+                                                    >
+                                                      <Copy className="w-3 h-3" />
+                                                    </button>
+                                                  </>
+                                                )}
+                                                <button
+                                                  type="button"
+                                                  title="Edit portal login & password"
+                                                  onClick={() => startEditingRowCreds(app)}
+                                                  className="p-0.5 rounded text-slate-400 hover:text-[#1E3A8A] hover:bg-blue-50 cursor-pointer"
+                                                >
+                                                  <Pencil className="w-3 h-3" />
+                                                </button>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <div className="mt-1">
+                                            <button
+                                              type="button"
+                                              onClick={() => startEditingRowCreds(app)}
+                                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-slate-300 hover:border-amber-500 text-[10.5px] font-medium text-slate-500 hover:text-amber-800 hover:bg-amber-50/70 transition cursor-pointer"
+                                            >
+                                              <KeyRound className="w-3 h-3" />
+                                              Add Password
+                                            </button>
+                                          </div>
                                         )}
                                       </td>
 
@@ -4393,6 +4890,23 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                         </div>
                       </div>
 
+                      {/* Saved Academic Transcript Breakdown (For Future Application Forwarding) */}
+                      <TranscriptWorkspaceCard
+                        studentName={activeProfile.fullName}
+                        transcript={activeProfile.transcriptData || null}
+                        hasTranscriptDoc={hasTranscriptDocument}
+                        quickReading={quickReading}
+                        extractingGemini={extractingGemini}
+                        savingTranscript={savingTranscript}
+                        defaultExpanded={
+                          transcriptAutoExpanded || Boolean(activeProfile.transcriptData)
+                        }
+                        onSaveTranscript={handleSaveTranscriptData}
+                        onReadTranscript={(mode) => handleQuickReadCV(mode)}
+                        onGeminiTranscriptOcr={(mode) => handleGeminiExtract(mode)}
+                        onNotify={pushToast}
+                      />
+
                       {/* Expand / Collapse toolbar */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -4976,6 +5490,71 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+                    Saved Portal Login (For Auto-Apply Later)
+                  </span>
+                  {(activeProfile.email || formState.email) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAppPortalUsername(activeProfile.email || formState.email || "")
+                      }
+                      className="text-[11px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+                    >
+                      Use student email
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Portal Email / Username (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={appPortalUsername}
+                      onChange={(e) => setAppPortalUsername(e.target.value)}
+                      placeholder={activeProfile.email || "student@email.com or portal ID"}
+                      autoComplete="off"
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white focus:border-[#1D4ED8] outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Portal Password (Optional)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showAppModalPassword ? "text" : "password"}
+                        value={appPortalPassword}
+                        onChange={(e) => setAppPortalPassword(e.target.value)}
+                        placeholder="Saved password for this portal"
+                        autoComplete="new-password"
+                        className="w-full pl-3 pr-9 py-1.5 rounded-lg border border-slate-200 bg-white focus:border-[#1D4ED8] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAppModalPassword((v) => !v)}
+                        title={showAppModalPassword ? "Hide password" : "Show password"}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {showAppModalPassword ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[10.5px] text-slate-500">
+                  Encrypted on the server and available only to counselors &amp; the AutoFill extension (never visible in the Student Portal).
+                </p>
               </div>
 
               <div>
@@ -5651,6 +6230,53 @@ export default function StudentVaultPage({ studentId, onNavigate }: StudentVault
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== SAVED TRANSCRIPT QUICK-REFERENCE MODAL (WHILE FORWARDING APPS) ==================== */}
+      {showTranscriptQuickModal && activeProfile && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#1E3A8A] text-white flex items-center justify-center shrink-0">
+                  <GraduationCap className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                    Saved Academic Transcript · {activeProfile.fullName}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Quick reference for forwarding applications — copy summary, German Bavarian grade{computeBavarianGrade(activeProfile.transcriptData) ? ` (${computeBavarianGrade(activeProfile.transcriptData)})` : ""}, or full course table.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTranscriptQuickModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition cursor-pointer"
+                aria-label="Close transcript reference"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1">
+              <TranscriptWorkspaceCard
+                studentName={activeProfile.fullName}
+                transcript={activeProfile.transcriptData || null}
+                hasTranscriptDoc={hasTranscriptDocument}
+                quickReading={quickReading}
+                extractingGemini={extractingGemini}
+                savingTranscript={savingTranscript}
+                isModal
+                defaultExpanded
+                onSaveTranscript={handleSaveTranscriptData}
+                onReadTranscript={(mode) => handleQuickReadCV(mode)}
+                onGeminiTranscriptOcr={(mode) => handleGeminiExtract(mode)}
+                onNotify={pushToast}
+              />
+            </div>
           </div>
         </div>
       )}

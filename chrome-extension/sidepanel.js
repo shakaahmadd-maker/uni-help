@@ -126,11 +126,17 @@
     sumEssays: document.getElementById("sum-essays"),
     sumMissing: document.getElementById("sum-missing"),
 
+    portalLoginsCard: document.getElementById("portal-logins-card"),
+    portalLoginsCount: document.getElementById("portal-logins-count"),
+    portalLoginsList: document.getElementById("portal-logins-list"),
+
     logAppCard: document.getElementById("log-app-card"),
     closeLogAppBtn: document.getElementById("close-log-app-btn"),
     logUniversityInput: document.getElementById("log-university-input"),
     logProgramInput: document.getElementById("log-program-input"),
     logStatusSelect: document.getElementById("log-status-select"),
+    logPortalUsernameInput: document.getElementById("log-portal-username-input"),
+    logPortalPasswordInput: document.getElementById("log-portal-password-input"),
     logNotesInput: document.getElementById("log-notes-input"),
     submitLogAppBtn: document.getElementById("submit-log-app-btn"),
 
@@ -233,6 +239,9 @@
     els.tabTools.classList.toggle("hidden", tabName !== "tools");
     els.tabConnect.classList.toggle("hidden", tabName !== "connect");
     els.stickyStudentBar.classList.toggle("hidden", tabName === "connect");
+    if (tabName === "autofill") {
+      renderSavedPortalLogins();
+    }
   }
 
   function checkForExtensionUpdate(latestVersion) {
@@ -437,6 +446,7 @@
       state.selectedStudentDetail = null;
       els.studentMeta.classList.add("hidden");
       renderQuickCopyProfile();
+      renderSavedPortalLogins();
       return null;
     }
     if (!silent) {
@@ -467,6 +477,7 @@
       prefillBavarianFromProfile(detail.extractedJson);
       renderQuickCopyProfile();
       renderFileSlots();
+      renderSavedPortalLogins();
 
       if (!silent) {
         showBanner("success", `Refreshed ${detail.fullName}: ${docCount} document(s) ready in Vault.`);
@@ -477,6 +488,205 @@
       return null;
     } finally {
       els.refreshStudentBtn.disabled = false;
+    }
+  }
+
+  // ==========================================
+  // SAVED PORTAL LOGINS (1-CLICK LOGIN AUTOFILL)
+  // ==========================================
+  function sanitizeHttpUrl(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "";
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    try {
+      const parsed = new URL(withProto);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.href;
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  }
+
+  function extractHostname(raw) {
+    const safe = sanitizeHttpUrl(raw);
+    if (!safe) return "";
+    try {
+      return new URL(safe).hostname.replace(/^www\./i, "").toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+
+  function hostsMatch(hostA, hostB) {
+    if (!hostA || !hostB) return false;
+    if (hostA === hostB) return true;
+    const partsA = hostA.split(".");
+    const partsB = hostB.split(".");
+    if (partsA.length >= 2 && partsB.length >= 2) {
+      const rootA = partsA.slice(-2).join(".");
+      const rootB = partsB.slice(-2).join(".");
+      return rootA === rootB;
+    }
+    return false;
+  }
+
+  async function renderSavedPortalLogins() {
+    if (!els.portalLoginsCard || !els.portalLoginsList) return;
+    const detail = state.selectedStudentDetail;
+    const allLogs = Array.isArray(detail?.applicationLogs) ? detail.applicationLogs : [];
+    const portalApps = allLogs.filter(
+      (app) => Boolean((app.portalPassword && String(app.portalPassword).trim()) || (app.portalUsername && String(app.portalUsername).trim()) || (app.portalUrl && String(app.portalUrl).trim()))
+    );
+
+    els.portalLoginsList.textContent = "";
+    if (portalApps.length === 0) {
+      els.portalLoginsCard.classList.add("hidden");
+      return;
+    }
+
+    let activeHost = "";
+    try {
+      const tab = await getActiveTab();
+      activeHost = extractHostname(tab?.url || "");
+    } catch {}
+
+    const studentEmail = String(detail?.extractedJson?.email || detail?.email || "").trim();
+
+    const decorated = portalApps.map((app) => {
+      const appHost = extractHostname(app.portalUrl || "");
+      const matched = Boolean(activeHost && appHost && hostsMatch(activeHost, appHost));
+      const hasPassword = Boolean(app.portalPassword && String(app.portalPassword).length > 0);
+      return { app, appHost, matched, hasPassword };
+    });
+
+    decorated.sort((a, b) => {
+      if (a.matched !== b.matched) return a.matched ? -1 : 1;
+      if (a.hasPassword !== b.hasPassword) return a.hasPassword ? -1 : 1;
+      return 0;
+    });
+
+    els.portalLoginsCount.textContent = `${decorated.length} saved`;
+    els.portalLoginsCard.classList.remove("hidden");
+
+    for (const item of decorated) {
+      const { app, appHost, matched, hasPassword } = item;
+      const loginEmail = String(app.portalUsername || studentEmail || "").trim();
+      const safeUrl = sanitizeHttpUrl(app.portalUrl || "");
+
+      const card = document.createElement("div");
+      card.className = `uhc-portal-login-item${matched ? " matched" : ""}`;
+
+      const head = document.createElement("div");
+      head.className = "uhc-portal-head";
+
+      const titleWrap = document.createElement("div");
+      const titleEl = document.createElement("div");
+      titleEl.className = "uhc-portal-title";
+      titleEl.textContent = app.university || "University Portal";
+      titleWrap.appendChild(titleEl);
+
+      if (app.program) {
+        const progEl = document.createElement("div");
+        progEl.className = "uhc-portal-program";
+        progEl.textContent = app.program;
+        titleWrap.appendChild(progEl);
+      }
+      head.appendChild(titleWrap);
+
+      if (matched) {
+        const badge = document.createElement("span");
+        badge.className = "uhc-portal-match-badge";
+        badge.textContent = "This site";
+        head.appendChild(badge);
+      }
+      card.appendChild(head);
+
+      const meta = document.createElement("div");
+      meta.className = "uhc-portal-meta";
+      if (loginEmail) {
+        const loginSpan = document.createElement("span");
+        loginSpan.textContent = loginEmail;
+        meta.appendChild(loginSpan);
+      } else if (appHost) {
+        const hostSpan = document.createElement("span");
+        hostSpan.textContent = appHost;
+        meta.appendChild(hostSpan);
+      }
+      if (hasPassword) {
+        const pwTag = document.createElement("span");
+        pwTag.className = "uhc-portal-pw-tag";
+        pwTag.textContent = "Password saved";
+        meta.appendChild(pwTag);
+      }
+      card.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "uhc-portal-actions";
+
+      if (hasPassword || loginEmail) {
+        const fillBtn = document.createElement("button");
+        fillBtn.type = "button";
+        fillBtn.className = "uhc-btn-sm-navy";
+        fillBtn.textContent = hasPassword ? "Auto-Fill Login" : "Fill Email";
+        fillBtn.addEventListener("click", async () => {
+          fillBtn.disabled = true;
+          try {
+            const tab = await getActiveTab();
+            if (!tab?.id) throw new Error("No active browser tab found.");
+            const frameResults = await callAllFrames(tab.id, "fillPortalCredentials", {
+              username: loginEmail,
+              password: hasPassword ? String(app.portalPassword) : "",
+            });
+            const anyUser = frameResults.some((r) => r.result?.filledUsername);
+            const anyPass = frameResults.some((r) => r.result?.filledPassword);
+            if (anyUser && anyPass) {
+              showBanner("success", `Filled login & password for ${app.university || "portal"}. Review and click Sign In.`);
+            } else if (anyPass) {
+              showBanner("success", `Filled password for ${app.university || "portal"}.`);
+            } else if (anyUser) {
+              showBanner("info", `Filled login email (${loginEmail}). No password box visible yet on this step.`);
+            } else {
+              showBanner("info", "No visible login or password box found on this tab. Open the portal login screen first.");
+            }
+          } catch (err) {
+            showBanner("error", err?.message || "Could not fill login on this page.");
+          } finally {
+            fillBtn.disabled = false;
+          }
+        });
+        actions.appendChild(fillBtn);
+      }
+
+      if (hasPassword) {
+        const copyPassBtn = document.createElement("button");
+        copyPassBtn.type = "button";
+        copyPassBtn.className = "uhc-btn-sm-outline";
+        copyPassBtn.textContent = "Copy Pass";
+        copyPassBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(String(app.portalPassword));
+            showBanner("success", `Copied saved password for ${app.university || "portal"}.`);
+          } catch {
+            showBanner("error", "Could not copy password to clipboard.");
+          }
+        });
+        actions.appendChild(copyPassBtn);
+      }
+
+      if (safeUrl) {
+        const openLink = document.createElement("a");
+        openLink.className = "uhc-btn-sm-outline";
+        openLink.href = safeUrl;
+        openLink.target = "_blank";
+        openLink.rel = "noopener noreferrer";
+        openLink.textContent = "Open";
+        actions.appendChild(openLink);
+      }
+
+      card.appendChild(actions);
+      els.portalLoginsList.appendChild(card);
     }
   }
 
@@ -1484,6 +1694,14 @@
     if (!els.logProgramInput.value.trim() && heading) {
       els.logProgramInput.value = heading.split("|")[0].trim().slice(0, 120);
     }
+    if (els.logPortalUsernameInput && !els.logPortalUsernameInput.value.trim()) {
+      const studentEmail = String(
+        state.selectedStudentDetail?.extractedJson?.email || state.selectedStudentDetail?.email || ""
+      ).trim();
+      if (studentEmail) {
+        els.logPortalUsernameInput.value = studentEmail;
+      }
+    }
   }
 
   // ==========================================
@@ -1556,6 +1774,9 @@
         .filter((s) => !s.attachedFileName && s.suggestedDocType)
         .map((s) => s.suggestedDocType);
 
+      const portalUsername = els.logPortalUsernameInput ? els.logPortalUsernameInput.value.trim() : "";
+      const portalPassword = els.logPortalPasswordInput ? els.logPortalPasswordInput.value : "";
+
       await apiFetch(`/api/extension/students/${encodeURIComponent(state.selectedStudentId)}/applications`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1563,6 +1784,8 @@
           university,
           program: els.logProgramInput.value.trim(),
           portalUrl: state.lastPageContext.pageUrl || "",
+          portalUsername: portalUsername || undefined,
+          portalPassword: portalPassword || undefined,
           attachedDocs,
           missingDocs,
           notes: els.logNotesInput.value.trim(),
@@ -1571,6 +1794,8 @@
       });
       els.logAppCard.classList.add("hidden");
       els.logNotesInput.value = "";
+      if (els.logPortalPasswordInput) els.logPortalPasswordInput.value = "";
+      await fetchStudentDetail(state.selectedStudentId, true);
       showBanner("success", `Logged "${university}" in ${state.selectedStudentDetail?.fullName || "student"}'s Application History.`);
     } catch (err) {
       showBanner("error", err.message || "Failed to log application.");

@@ -1,8 +1,11 @@
 import { GoogleGenAI } from "@google/genai";
 import {
   ExtractedStudentProfile,
+  ExtractedTranscriptData,
   EMPTY_EXTRACTED_PROFILE,
   normalizeExtractedJson,
+  normalizeTranscriptData,
+  mergeTranscriptData,
 } from "./vaultTypes.js";
 
 const DEFAULT_VAULT_MODEL = "gemini-3.5-flash-lite";
@@ -231,6 +234,126 @@ Rules:
   }
 
   return normalizeExtractedJson(parsed);
+}
+
+const TRANSCRIPT_EXTRACTION_SCHEMA = {
+  type: "object",
+  properties: {
+    institution: { type: "string", description: "Awarding university or institution full name." },
+    degreeTitle: { type: "string", description: "Full degree title (e.g. Bachelor of Science in Computer Science)." },
+    major: { type: "string", description: "Academic major or specialization." },
+    studentRegNo: { type: "string", description: "Registration number, roll number, or student ID on the transcript." },
+    studyDates: { type: "string", description: "Study session / start-to-end dates (e.g. 2019–2023)." },
+    graduationDate: { type: "string", description: "Date of graduation, completion, or degree award." },
+    overallCgpa: { type: "string", description: "Overall / cumulative GPA or CGPA (e.g. 3.66 or 3.66/4.0)." },
+    overallPercentage: { type: "string", description: "Overall percentage if listed (e.g. 84.5%)." },
+    maxGrade: { type: "string", description: "Maximum achievable grade on the scale (e.g. 4.0 or 100)." },
+    minPassingGrade: { type: "string", description: "Minimum passing grade on the scale (e.g. 2.0 or 50)." },
+    gradingSystem: { type: "string", description: "Description of grading scale (e.g. 4.0 GPA Scale, Percentage, ECTS)." },
+    totalCredits: { type: "string", description: "Total earned credit hours or ECTS credits (e.g. 133 Credit Hours)." },
+    mediumOfInstruction: { type: "string", description: "Language/medium of instruction if stated (e.g. English)." },
+    notes: { type: "string", description: "Any distinction, honours, thesis title, or grading remarks on the transcript." },
+    courses: {
+      type: "array",
+      description: "Every course/subject listed on the transcript in chronological semester order.",
+      items: {
+        type: "object",
+        properties: {
+          semester: { type: "string", description: "Semester, term, or academic year (e.g. Semester 1, Fall 2020)." },
+          courseCode: { type: "string", description: "Course/module code if printed (e.g. CS-101)." },
+          courseTitle: { type: "string", description: "Full official subject/course title." },
+          credits: { type: "string", description: "Credit hours or ECTS value (e.g. 3, 4.0)." },
+          grade: { type: "string", description: "Letter grade or grade point (e.g. A, B+, 3.7)." },
+          marks: { type: "string", description: "Numeric marks or percentage if printed (e.g. 88/100 or 86%)." },
+        },
+        required: ["courseTitle"],
+      },
+    },
+  },
+  required: ["institution", "degreeTitle", "overallCgpa", "totalCredits", "courses"],
+};
+
+export async function extractTranscriptWithGemini(
+  docs: DocumentForExtraction[],
+  existingTranscript?: ExtractedTranscriptData | null
+): Promise<ExtractedTranscriptData | null> {
+  if (!docs || docs.length === 0) return normalizeTranscriptData(existingTranscript);
+
+  const ai = getGeminiClient();
+  const model = getModelName();
+  const inputBlocks: any[] = [];
+
+  for (let i = 0; i < docs.length; i++) {
+    const doc = docs[i];
+    const mime = (doc.mimeType || "").toLowerCase().split(";")[0].trim();
+    inputBlocks.push({
+      type: "text",
+      text: `Transcript Document ${i + 1}: [docType=${doc.docType}] [fileName=${doc.fileName}]`,
+    });
+
+    if (mime === "image/jpeg" || mime === "image/jpg" || mime === "image/png" || mime === "image/webp") {
+      inputBlocks.push({
+        type: "image",
+        mime_type: mime === "image/jpg" ? "image/jpeg" : mime,
+        data: doc.buffer.toString("base64"),
+      });
+    } else if (mime === "application/pdf") {
+      inputBlocks.push({
+        type: "document",
+        mime_type: "application/pdf",
+        data: doc.buffer.toString("base64"),
+      });
+    } else if (mime === "text/plain") {
+      inputBlocks.push({
+        type: "text",
+        text: doc.buffer.toString("utf-8").slice(0, 30000),
+      });
+    }
+  }
+
+  inputBlocks.push({
+    type: "text",
+    text: `Read the attached academic transcript(s) / marksheet(s) / degree record(s) thoroughly and extract a complete structured academic transcript record for future university application forwarding (uni-assist, module/credit matching, grade conversion, and admissions portals).
+Rules:
+- Extract the institution name, full degree title, major, registration/roll number, study dates, graduation date, overall CGPA, overall percentage, maximum possible grade (maxGrade), minimum passing grade (minPassingGrade), grading system description, total earned credits/ECTS, and medium of instruction.
+- Extract EVERY course/subject row visible across all semesters with its semester/term, course code, full course title, credit hours/ECTS, letter/numeric grade, and marks/percentage (if shown).
+- Never invent or guess courses or grades. Leave unavailable fields as empty string "".`,
+  });
+
+  const interaction = await withRetry(() =>
+    ai.interactions.create({
+      model,
+      system_instruction:
+        "You are an expert international academic transcript OCR and credit-evaluation engine for Uni Help Consultants. Return strictly valid JSON matching the schema with accurate course-by-course records extracted directly from the attached transcript documents.",
+      input: inputBlocks,
+      store: false,
+      generation_config: getLowCostGenerationConfig(model),
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: TRANSCRIPT_EXTRACTION_SCHEMA,
+      },
+    })
+  );
+
+  const rawJson = interaction.output_text?.trim();
+  if (!rawJson) return normalizeTranscriptData(existingTranscript);
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return normalizeTranscriptData(existingTranscript);
+  }
+
+  const incoming = normalizeTranscriptData({
+    ...parsed,
+    sourceDocuments: docs.map((d) => d.fileName),
+    extractedBy: "gemini",
+    extractedAt: new Date().toISOString(),
+  });
+
+  return mergeTranscriptData(existingTranscript, incoming, true);
 }
 
 // ==========================================

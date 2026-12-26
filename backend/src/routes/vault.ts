@@ -9,6 +9,9 @@ import {
   normalizeDocType,
   normalizeCustomDocSlots,
   normalizeExtractedJson,
+  normalizeTranscriptData,
+  mergeTranscriptData,
+  applyTranscriptToProfileFields,
   decodeBase64Payload,
   saveVaultFileBuffer,
   readVaultFileBuffer,
@@ -26,8 +29,16 @@ import {
   buildStudentPortalPayload,
   VaultProfileRecord,
 } from "../lib/vaultStorage.js";
-import { extractStudentProfileWithGemini } from "../lib/geminiVault.js";
-import { quickReadStudentDocuments } from "../lib/lightweightCvReader.js";
+import {
+  extractStudentProfileWithGemini,
+  extractTranscriptWithGemini,
+} from "../lib/geminiVault.js";
+import {
+  quickReadStudentDocuments,
+  isTranscriptLikeDoc,
+  isCvLikeDoc,
+  QuickReadMode,
+} from "../lib/lightweightCvReader.js";
 
 const createProfileSchema = z.object({
   studentId: z.string().min(1).max(120),
@@ -92,6 +103,8 @@ const applicationLogSchema = z.object({
   intake: z.string().max(80).optional().default(""),
   portalType: z.string().max(80).optional().default(""),
   portalUrl: z.string().max(1000).optional().default(""),
+  portalUsername: z.string().max(200).optional().default(""),
+  portalPassword: z.string().max(300).optional().default(""),
   forwardedDate: z.string().max(60).optional().default(""),
   deadline: z.string().max(80).optional().default(""),
   attachedDocs: z.array(z.string().max(160)).max(30).optional().default([]),
@@ -108,6 +121,8 @@ const patchApplicationLogSchema = z.object({
   intake: z.string().max(80).optional(),
   portalType: z.string().max(80).optional(),
   portalUrl: z.string().max(1000).optional(),
+  portalUsername: z.string().max(200).optional(),
+  portalPassword: z.string().max(300).optional(),
   forwardedDate: z.string().max(60).optional(),
   deadline: z.string().max(80).optional(),
   notes: z.string().max(1000).optional(),
@@ -652,6 +667,8 @@ adminVaultRouter.patch("/:id/applications/bulk", async (req: Request, res: Respo
       status: z.enum(ALL_ACCEPTED_APP_STATUSES).optional(),
       portalUrl: z.string().max(1000).optional(),
       portalType: z.string().max(80).optional(),
+      portalUsername: z.string().max(200).optional(),
+      portalPassword: z.string().max(300).optional(),
     });
     const parsed = batchSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -952,10 +969,54 @@ adminVaultRouter.post("/:id/extract", async (req: Request, res: Response) => {
       });
     }
 
-    const extractedJson = await extractStudentProfileWithGemini(
-      docsWithBuffers,
-      profile.extractedJson
-    );
+    const rawMode = String(req.body?.mode || "all").toLowerCase();
+    const mode =
+      rawMode === "cv" || rawMode === "transcript" || rawMode === "cv_and_transcript"
+        ? rawMode
+        : "all";
+
+    const transcriptDocs = docsWithBuffers.filter((d) => isTranscriptLikeDoc(d));
+    const cvDocs = docsWithBuffers.filter((d) => isCvLikeDoc(d));
+
+    const targetDocs =
+      mode === "transcript"
+        ? transcriptDocs
+        : mode === "cv"
+        ? cvDocs
+        : mode === "cv_and_transcript"
+        ? [...cvDocs, ...transcriptDocs]
+        : docsWithBuffers;
+
+    if (targetDocs.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "NO_MATCHING_DOCUMENTS",
+          message:
+            mode === "transcript"
+              ? "Upload an Academic Transcript or Degree/Marksheet first before running Transcript OCR."
+              : mode === "cv"
+              ? "Upload a CV first before running CV OCR."
+              : "Upload a CV or Academic Transcript first.",
+        },
+      });
+    }
+
+    let extractedJson = normalizeExtractedJson(profile.extractedJson || {});
+    if (mode !== "transcript") {
+      extractedJson = await extractStudentProfileWithGemini(targetDocs, profile.extractedJson);
+    }
+
+    let nextTranscript = profile.transcriptData || null;
+    let transcriptExtracted = false;
+    if ((mode === "all" || mode === "transcript" || mode === "cv_and_transcript") && transcriptDocs.length > 0) {
+      const geminiTranscript = await extractTranscriptWithGemini(transcriptDocs, profile.transcriptData);
+      if (geminiTranscript) {
+        nextTranscript = geminiTranscript;
+        transcriptExtracted = true;
+        extractedJson = applyTranscriptToProfileFields(extractedJson, nextTranscript, mode === "transcript");
+      }
+    }
 
     const updated = await vaultStore.upsertProfile({
       studentId: profile.studentId,
@@ -963,6 +1024,7 @@ adminVaultRouter.post("/:id/extract", async (req: Request, res: Response) => {
       email: extractedJson.email || profile.email,
       phone: extractedJson.phone || profile.phone,
       extractedJson,
+      transcriptData: nextTranscript,
       status: "draft",
     });
 
@@ -970,7 +1032,9 @@ adminVaultRouter.post("/:id/extract", async (req: Request, res: Response) => {
       success: true,
       data: {
         profile: sanitizeProfileForClient(updated),
-        documentsProcessed: docsWithBuffers.length,
+        documentsProcessed: targetDocs.length,
+        transcriptExtracted,
+        transcriptCoursesCount: nextTranscript?.courses?.length || 0,
       },
     });
   } catch (err: any) {
@@ -986,11 +1050,16 @@ adminVaultRouter.post("/:id/extract", async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/admin/vault/:id/quick-read - Instant lightweight automatic CV & document reader (no external API needed)
+// POST /api/admin/vault/:id/quick-read - Instant lightweight automatic CV & Transcript reader (with optional Gemini OCR fallback for scanned transcripts)
 adminVaultRouter.post("/:id/quick-read", async (req: Request, res: Response) => {
   try {
     const id = decodeURIComponent(String(req.params.id || "")).trim();
     const overwrite = Boolean(req.body?.overwrite);
+    const rawMode = String(req.body?.mode || "cv_and_transcript").toLowerCase();
+    const mode: QuickReadMode =
+      rawMode === "cv" || rawMode === "transcript" ? rawMode : "cv_and_transcript";
+    const useAiForScannedTranscript = req.body?.useAiForScannedTranscript !== false;
+
     const profile = await vaultStore.findProfile(id);
     if (!profile) {
       return res.status(404).json({
@@ -1004,7 +1073,7 @@ adminVaultRouter.post("/:id/quick-read", async (req: Request, res: Response) => 
         success: false,
         error: {
           code: "NO_DOCUMENTS",
-          message: "Upload a CV or PDF/DOCX document first to auto-read profile details.",
+          message: "Upload a CV or Academic Transcript first to auto-read profile details.",
         },
       });
     }
@@ -1034,14 +1103,54 @@ adminVaultRouter.post("/:id/quick-read", async (req: Request, res: Response) => 
       });
     }
 
-    const result = quickReadStudentDocuments(docsWithBuffers, profile.extractedJson, { overwrite });
+    const result = quickReadStudentDocuments(docsWithBuffers, profile.extractedJson, {
+      overwrite,
+      mode,
+      existingTranscript: profile.transcriptData || null,
+    });
+
+    let finalProfile = result.extractedProfile;
+    let finalTranscript = result.transcriptData;
+    let transcriptExtracted = result.transcriptExtracted;
+    let usedGeminiForTranscript = false;
+    let documentsProcessed = result.documentsProcessed;
+
+    // If reading transcript and a scanned PDF/photo transcript had no digital text, seamlessly run Gemini OCR when available
+    const needsTranscriptOcr =
+      (mode === "transcript" || mode === "cv_and_transcript") &&
+      useAiForScannedTranscript &&
+      Boolean(process.env.GEMINI_API_KEY?.trim()) &&
+      (result.skippedScannedTranscripts.length > 0 ||
+        (!transcriptExtracted && docsWithBuffers.some((d) => isTranscriptLikeDoc(d))));
+
+    if (needsTranscriptOcr) {
+      const ocrTargets =
+        result.skippedScannedTranscripts.length > 0
+          ? result.skippedScannedTranscripts
+          : docsWithBuffers.filter((d) => isTranscriptLikeDoc(d));
+      if (ocrTargets.length > 0) {
+        try {
+          const geminiTranscript = await extractTranscriptWithGemini(ocrTargets, finalTranscript);
+          if (geminiTranscript) {
+            finalTranscript = mergeTranscriptData(finalTranscript, geminiTranscript, overwrite);
+            finalProfile = applyTranscriptToProfileFields(finalProfile, finalTranscript, overwrite);
+            transcriptExtracted = true;
+            usedGeminiForTranscript = true;
+            documentsProcessed += result.skippedScannedTranscripts.length;
+          }
+        } catch (ocrErr: any) {
+          console.warn("[AdminVault] Gemini scanned transcript fallback skipped:", ocrErr?.message);
+        }
+      }
+    }
 
     const updated = await vaultStore.upsertProfile({
       studentId: profile.studentId,
-      fullName: result.extractedProfile.fullName || profile.fullName,
-      email: result.extractedProfile.email || profile.email,
-      phone: result.extractedProfile.phone || profile.phone,
-      extractedJson: result.extractedProfile,
+      fullName: finalProfile.fullName || profile.fullName,
+      email: finalProfile.email || profile.email,
+      phone: finalProfile.phone || profile.phone,
+      extractedJson: finalProfile,
+      transcriptData: finalTranscript,
       status: profile.status,
     });
 
@@ -1049,10 +1158,18 @@ adminVaultRouter.post("/:id/quick-read", async (req: Request, res: Response) => 
       success: true,
       data: {
         profile: sanitizeProfileForClient(updated),
-        documentsProcessed: result.documentsProcessed,
-        fieldsExtracted: result.fieldsExtracted,
+        documentsProcessed,
+        fieldsExtracted: result.fieldsExtracted + (usedGeminiForTranscript ? 1 : 0),
         fieldsUpdated: result.fieldsUpdated,
-        skippedScannedFiles: result.skippedScannedFiles,
+        skippedScannedFiles: usedGeminiForTranscript
+          ? result.skippedScannedFiles.filter(
+              (f) => !result.skippedScannedTranscripts.some((t) => t.fileName === f)
+            )
+          : result.skippedScannedFiles,
+        transcriptExtracted,
+        transcriptCoursesCount: finalTranscript?.courses?.length || 0,
+        usedGeminiForTranscript,
+        mode,
       },
     });
   } catch (err: any) {
@@ -1062,6 +1179,57 @@ adminVaultRouter.post("/:id/quick-read", async (req: Request, res: Response) => 
       error: {
         code: "QUICK_READ_FAILED",
         message: err?.message || "Failed to auto-read student documents",
+      },
+    });
+  }
+});
+
+// PUT /api/admin/vault/:id/transcript - Save counselor edits to structured transcript record
+adminVaultRouter.put("/:id/transcript", async (req: Request, res: Response) => {
+  try {
+    const id = decodeURIComponent(String(req.params.id || "")).trim();
+    const profile = await vaultStore.findProfile(id);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Student vault profile not found" },
+      });
+    }
+
+    const rawTranscript = req.body?.transcriptData;
+    const syncToProfile = req.body?.syncToProfile !== false;
+    const normalizedTranscript =
+      rawTranscript === null
+        ? null
+        : normalizeTranscriptData({
+            ...rawTranscript,
+            extractedBy: rawTranscript?.extractedBy || "manual",
+            extractedAt: new Date().toISOString(),
+          });
+
+    const nextExtracted =
+      syncToProfile && normalizedTranscript
+        ? applyTranscriptToProfileFields(profile.extractedJson, normalizedTranscript, false)
+        : profile.extractedJson;
+
+    const updated = await vaultStore.upsertProfile({
+      studentId: profile.studentId,
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      extractedJson: nextExtracted,
+      transcriptData: normalizedTranscript,
+      status: profile.status,
+    });
+
+    return res.json({ success: true, data: sanitizeProfileForClient(updated) });
+  } catch (err: any) {
+    console.error("[AdminVault] Save transcript failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: {
+        code: "SAVE_TRANSCRIPT_FAILED",
+        message: err?.message || "Failed to save transcript details",
       },
     });
   }

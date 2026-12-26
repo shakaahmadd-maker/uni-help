@@ -78,6 +78,9 @@ export interface ApplicationLogEntry {
   intake?: string;
   portalType?: string;
   portalUrl: string;
+  portalUsername?: string;
+  portalPassword?: string;
+  hasPortalPassword?: boolean;
   forwardedDate?: string;
   deadline?: string;
   appliedAt: string;
@@ -94,6 +97,39 @@ export interface CustomDocSlot {
   description?: string;
   acceptedFormats?: string;
 }
+
+export interface TranscriptCourseEntry {
+  id: string;
+  semester?: string;
+  courseCode?: string;
+  courseTitle: string;
+  credits?: string;
+  grade?: string;
+  marks?: string;
+}
+
+export interface ExtractedTranscriptData {
+  institution?: string;
+  degreeTitle?: string;
+  major?: string;
+  studentRegNo?: string;
+  studyDates?: string;
+  graduationDate?: string;
+  overallCgpa?: string;
+  overallPercentage?: string;
+  maxGrade?: string;
+  minPassingGrade?: string;
+  gradingSystem?: string;
+  totalCredits?: string;
+  mediumOfInstruction?: string;
+  notes?: string;
+  sourceDocuments?: string[];
+  extractedBy?: "quick-read" | "gemini" | "manual";
+  extractedAt?: string;
+  courses: TranscriptCourseEntry[];
+}
+
+export type DocumentReadMode = "cv" | "transcript" | "cv_and_transcript" | "all";
 
 export interface VaultReadinessSummary {
   readyCount: number;
@@ -396,6 +432,7 @@ export interface StudentVaultProfileDetail {
   visaMilestones?: VisaMilestones;
   timeline?: CaseTimelineEntry[];
   followUp?: FollowUpReminder | null;
+  transcriptData?: ExtractedTranscriptData | null;
   readiness?: VaultReadinessSummary;
   portalAccess?: PortalAccessMeta;
   status: "draft" | "verified";
@@ -656,6 +693,8 @@ export const vaultApi = {
       intake?: string;
       portalType?: string;
       portalUrl?: string;
+      portalUsername?: string;
+      portalPassword?: string;
       forwardedDate?: string;
       deadline?: string;
       attachedDocs?: string[];
@@ -683,6 +722,8 @@ export const vaultApi = {
       intake: string;
       portalType: string;
       portalUrl: string;
+      portalUsername: string;
+      portalPassword: string;
       forwardedDate: string;
       deadline: string;
       notes: string;
@@ -717,6 +758,8 @@ export const vaultApi = {
       intake?: string;
       portalType?: string;
       portalUrl?: string;
+      portalUsername?: string;
+      portalPassword?: string;
       deadline?: string;
       notes?: string;
       status?: ApplicationStatus;
@@ -739,6 +782,8 @@ export const vaultApi = {
       status?: ApplicationStatus;
       portalUrl?: string;
       portalType?: string;
+      portalUsername?: string;
+      portalPassword?: string;
     }
   ): Promise<StudentVaultProfileDetail> {
     return apiRequest<StudentVaultProfileDetail>(
@@ -792,29 +837,64 @@ export const vaultApi = {
   },
 
   async extractWithGemini(
-    id: string
-  ): Promise<{ profile: StudentVaultProfileDetail; documentsProcessed: number }> {
-    return apiRequest<{ profile: StudentVaultProfileDetail; documentsProcessed: number }>(
+    id: string,
+    options?: { mode?: DocumentReadMode }
+  ): Promise<{
+    profile: StudentVaultProfileDetail;
+    documentsProcessed: number;
+    transcriptExtracted?: boolean;
+    transcriptCoursesCount?: number;
+  }> {
+    return apiRequest(
       `/api/admin/vault/${encodeURIComponent(id)}/extract`,
-      { method: "POST" }
+      {
+        method: "POST",
+        body: JSON.stringify({ mode: options?.mode || "all" }),
+      }
     );
   },
 
   async quickReadDocuments(
     id: string,
-    options?: { overwrite?: boolean }
+    options?: {
+      overwrite?: boolean;
+      mode?: "cv" | "transcript" | "cv_and_transcript";
+      useAiForScannedTranscript?: boolean;
+    }
   ): Promise<{
     profile: StudentVaultProfileDetail;
     documentsProcessed: number;
     fieldsExtracted: number;
     fieldsUpdated: string[];
     skippedScannedFiles: string[];
+    transcriptExtracted?: boolean;
+    transcriptCoursesCount?: number;
+    usedGeminiForTranscript?: boolean;
+    mode?: string;
   }> {
     return apiRequest(
       `/api/admin/vault/${encodeURIComponent(id)}/quick-read`,
       {
         method: "POST",
-        body: JSON.stringify({ overwrite: Boolean(options?.overwrite) }),
+        body: JSON.stringify({
+          overwrite: Boolean(options?.overwrite),
+          mode: options?.mode || "cv_and_transcript",
+          useAiForScannedTranscript: options?.useAiForScannedTranscript !== false,
+        }),
+      }
+    );
+  },
+
+  async saveTranscriptData(
+    id: string,
+    transcriptData: ExtractedTranscriptData | null,
+    syncToProfile = true
+  ): Promise<StudentVaultProfileDetail> {
+    return apiRequest<StudentVaultProfileDetail>(
+      `/api/admin/vault/${encodeURIComponent(id)}/transcript`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ transcriptData, syncToProfile }),
       }
     );
   },

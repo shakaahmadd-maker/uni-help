@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { prisma, getIsDatabaseConfigured } from "../db.js";
 import {
   ExtractedStudentProfile,
+  ExtractedTranscriptData,
   ApplicationLogEntry,
   ApplicationStatus,
   CaseTimelineEntry,
@@ -23,6 +24,7 @@ import {
   normalizeTimelineEntry,
   normalizeVisaMilestones,
   normalizeFollowUp,
+  normalizeTranscriptData,
   sanitizeFileName,
   extractWorkspaceMeta,
   attachWorkspaceMetaToJson,
@@ -167,6 +169,10 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
     : meta.timeline;
   const followUp =
     row.followUp !== undefined ? normalizeFollowUp(row.followUp) : meta.followUp;
+  const transcriptData =
+    row.transcriptData !== undefined
+      ? normalizeTranscriptData(row.transcriptData)
+      : normalizeTranscriptData(meta.transcriptData);
   const portalPinHash =
     row.portalPinHash !== undefined ? row.portalPinHash : meta.portalPinHash || null;
   const portalPinUpdatedAt =
@@ -194,6 +200,7 @@ function mapPrismaProfile(row: any): VaultProfileRecord {
     visaMilestones,
     timeline,
     followUp,
+    transcriptData,
     readiness: computeCoreReadiness(documents, naDocTypes, customDocSlots),
     portalAccess: {
       hasPin: Boolean(portalPinHash),
@@ -343,6 +350,7 @@ export const vaultStore = {
     visaMilestones?: VisaMilestones;
     timeline?: CaseTimelineEntry[];
     followUp?: FollowUpReminder | null;
+    transcriptData?: ExtractedTranscriptData | null;
     portalPinHash?: string | null;
     portalPinUpdatedAt?: string | null;
     portalLocked?: boolean;
@@ -388,6 +396,10 @@ export const vaultStore = {
           params.followUp !== undefined
             ? normalizeFollowUp(params.followUp)
             : existingMeta.followUp,
+        transcriptData:
+          params.transcriptData !== undefined
+            ? normalizeTranscriptData(params.transcriptData)
+            : existingMeta.transcriptData || null,
         portalPinHash:
           params.portalPinHash !== undefined
             ? params.portalPinHash
@@ -477,6 +489,12 @@ export const vaultStore = {
           : current.followUp !== undefined
           ? current.followUp
           : existingMeta.followUp;
+      const nextTranscript =
+        params.transcriptData !== undefined
+          ? normalizeTranscriptData(params.transcriptData)
+          : current.transcriptData !== undefined
+          ? normalizeTranscriptData(current.transcriptData)
+          : normalizeTranscriptData(existingMeta.transcriptData);
 
       const mergedExtracted = normalizeExtractedJson(
         { ...current.extractedJson, ...(params.extractedJson || {}) },
@@ -498,6 +516,7 @@ export const vaultStore = {
         visaMilestones: nextMilestones,
         timeline: nextTimeline,
         followUp: nextFollowUp,
+        transcriptData: nextTranscript,
         portalPinHash:
           params.portalPinHash !== undefined
             ? params.portalPinHash
@@ -528,6 +547,7 @@ export const vaultStore = {
       .map((t) => normalizeTimelineEntry(t))
       .filter((t): t is CaseTimelineEntry => Boolean(t));
     const nextFollowUp = normalizeFollowUp(params.followUp);
+    const nextTranscript = normalizeTranscriptData(params.transcriptData);
     const created: VaultProfileRecord = {
       id: `vp_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
       studentId: cleanStudentId,
@@ -546,6 +566,7 @@ export const vaultStore = {
       visaMilestones: nextMilestones,
       timeline: nextTimeline,
       followUp: nextFollowUp,
+      transcriptData: nextTranscript,
       portalPinHash: params.portalPinHash ?? null,
       portalPinUpdatedAt: params.portalPinUpdatedAt ?? null,
       portalLocked: Boolean(params.portalLocked),
@@ -800,6 +821,8 @@ export const vaultStore = {
       status?: ApplicationStatus | string;
       portalUrl?: string;
       portalType?: string;
+      portalUsername?: string;
+      portalPassword?: string;
     },
     author?: string
   ): Promise<VaultProfileRecord | null> {
@@ -827,6 +850,11 @@ export const vaultStore = {
         typeof params.portalType === "string" && params.portalType.trim()
           ? params.portalType.trim().slice(0, 80)
           : undefined;
+      const cleanPortalUsername =
+        params.portalUsername !== undefined
+          ? String(params.portalUsername).trim().slice(0, 200)
+          : undefined;
+      const hasPasswordUpdate = params.portalPassword !== undefined;
       let changedCount = 0;
       nextLogs = existingLogs.map((l) => {
         if (!idSet.has(l.id)) return l;
@@ -835,11 +863,15 @@ export const vaultStore = {
           ...l,
           ...(cleanPortalUrl !== undefined ? { portalUrl: cleanPortalUrl } : {}),
           ...(cleanPortalType ? { portalType: cleanPortalType } : {}),
+          ...(cleanPortalUsername !== undefined ? { portalUsername: cleanPortalUsername } : {}),
+          ...(hasPasswordUpdate ? { portalPassword: params.portalPassword } : {}),
         });
       });
       if (changedCount > 0) {
         timelineStudentVisible = false;
-        timelineText = `Saved application portal${cleanPortalType ? ` (${cleanPortalType})` : ""} link for ${changedCount} selected program${changedCount > 1 ? "s" : ""}.`;
+        const credNote =
+          hasPasswordUpdate || cleanPortalUsername !== undefined ? " & login details" : "";
+        timelineText = `Saved application portal${cleanPortalType ? ` (${cleanPortalType})` : ""} link${credNote} for ${changedCount} selected program${changedCount > 1 ? "s" : ""}.`;
       }
     } else if (params.action === "status" && params.status) {
       const nextStatus = normalizeApplicationStatus(params.status);
@@ -894,6 +926,8 @@ export const vaultStore = {
       intake: string;
       portalType: string;
       portalUrl: string;
+      portalUsername: string;
+      portalPassword: string;
       forwardedDate: string;
       deadline: string;
       notes: string;

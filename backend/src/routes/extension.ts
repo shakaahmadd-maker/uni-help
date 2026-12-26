@@ -13,6 +13,7 @@ import {
   decodeBase64Payload,
   saveVaultFileBuffer,
   normalizeDocType,
+  sanitizeApplicationLogForCounselor,
 } from "../lib/vaultStorage.js";
 import {
   mapFormWithGemini,
@@ -176,7 +177,8 @@ router.get("/students/:id", requireExtensionToken, async (req: Request, res: Res
       updatedAt: profile.updatedAt,
       readiness: profile.readiness,
       naDocTypes: profile.naDocTypes || [],
-      applicationLogs: profile.applicationLogs || [],
+      applicationLogs: (profile.applicationLogs || []).map(sanitizeApplicationLogForCounselor),
+      transcriptData: profile.transcriptData || null,
       extractedJson: profile.extractedJson,
       documents,
     });
@@ -479,6 +481,8 @@ const extensionLogAppSchema = z.object({
   intake: z.string().max(80).optional().default(""),
   portalType: z.string().max(80).optional().default(""),
   portalUrl: z.string().max(1000).optional().default(""),
+  portalUsername: z.string().max(200).optional().default(""),
+  portalPassword: z.string().max(300).optional().default(""),
   forwardedDate: z.string().max(60).optional().default(""),
   deadline: z.string().max(80).optional().default(""),
   attachedDocs: z.array(z.string().max(160)).max(30).optional().default([]),
@@ -530,7 +534,7 @@ router.post(
 
       return res.status(201).json({
         success: true,
-        applicationLogs: updated.applicationLogs || [],
+        applicationLogs: (updated.applicationLogs || []).map(sanitizeApplicationLogForCounselor),
       });
     } catch (err: any) {
       console.error("[ExtensionAPI] POST /students/:id/applications failed:", err);

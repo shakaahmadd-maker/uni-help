@@ -634,3 +634,118 @@ button:disabled {
   color: #0f172a;
   word-break: break-word;
 }
+
+/* Saved Portal Logins */
+.uhc-portal-login-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.uhc-portal-login-item.matched {
+  border-color: #16a34a;
+  background: #f0fdf4;
+}
+
+.uhc-portal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.uhc-portal-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.3;
+}
+
+.uhc-portal-program {
+  font-size: 11px;
+  color: #475569;
+  line-height: 1.3;
+}
+
+.uhc-portal-match-badge {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #15803d;
+  background: #dcfce7;
+  border: 1px solid #86efac;
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+
+.uhc-portal-meta {
+  font-size: 11px;
+  color: #334155;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.uhc-portal-pw-tag {
+  font-size: 10px;
+  font-weight: 700;
+  color: #1e3a8a;
+  background: #dbeafe;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.uhc-portal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.uhc-btn-sm-navy {
+  background: #1e3a8a;
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.uhc-btn-sm-navy:hover {
+  background: #172554;
+}
+
+.uhc-btn-sm-navy:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.uhc-btn-sm-outline {
+  background: #ffffff;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.uhc-btn-sm-outline:hover {
+  border-color: #1e3a8a;
+  color: #1e3a8a;
+}
+
